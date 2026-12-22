@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pratical"
+dynamic = ["version"]
+description = "Basic building blocks for Python projects: extra logging levels and decorators, SQLAlchemy connection pool, attribute dict, HTTP layer for MCP servers."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "fraoustin" }]
+keywords = ["logging", "decorator", "connection pool", "sqlalchemy", "starlette", "mcp"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Libraries",
+    "Topic :: System :: Logging",
+]
+dependencies = [
+    "rich>=13",
+]
+
+[project.optional-dependencies]
+db = ["sqlalchemy>=2.0,<3"]
+mcp = ["mcp>=2,<3"]
+test = [
+    "sqlalchemy>=2.0,<3",
+    "mcp>=2,<3",
+    "httpx>=0.27",
+]
+dev = [
+    "pratical[test]",
+    "build>=1.2",
+    "twine>=6",
+]
+
+[project.urls]
+Homepage = "https://github.com/fraoustin/pratical"
+Source = "https://github.com/fraoustin/pratical"
+
+[tool.setuptools]
+packages = ["pratical"]
+
+[tool.setuptools.dynamic]
+version = { attr = "pratical.__version__" }

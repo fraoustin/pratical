@@ -1,0 +1,2 @@
+include README.md README.fr.md LICENSE
+recursive-include tests *.py
