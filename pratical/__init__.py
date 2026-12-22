@@ -22,7 +22,7 @@ from .logs import clean_log, mask, setup_logging  # noqa: F401
 from .config import ConfigParser, InheritanceError, cast_value  # noqa: F401
 from .singletons import Singleton, singleton  # noqa: F401
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
