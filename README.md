@@ -29,8 +29,7 @@ The connection pool also needs the driver of your database, e.g. `pymysql` (Mari
 
 ## Logs
 
-Importing `pratical` installs the extra levels: they are then available everywhere through the
-`logging` module, as functions (`logging.audit(...)`) and as logger methods (`logger.audit(...)`).
+Four extra logging levels, available everywhere through `logging` as soon as `pratical` is imported.
 
 | Level | Value | Usage |
 |---|---|---|
@@ -60,21 +59,20 @@ async def fetch(url: str) -> dict:
 
 
 logging.audit("File report.csv written")
-logging.security(f"Using API key {mask(api_key)}")   # never log a secret in clear: '****x7Kq2'
+logger = logging.getLogger(__name__)
+logger.security(f"Using API key {mask(api_key)}")   # '****x7Kq2': never a secret in clear
 ```
 
-- `setup_logging(level="METRIC", fmt=..., datefmt=..., rich_output=False)` puts a single handler on the
-  root logger and removes the handlers of the other loggers (`clean_log()`), which then propagate to it.
-  An unknown level falls back to `INFO`.
-- `mask(secret)` keeps only the last 5 characters of a secret (or hides it completely if it is short).
-- The source file and line shown in the logs are those of your code, even through the decorators.
-- `@logging.analyze` writes the arguments and the result with `repr()`: do not use it on functions that
-  receive secrets.
+- `setup_logging(level="METRIC", fmt=..., datefmt=..., rich_output=False)`: one output for every logger
+  of the program.
+- `mask(secret)`: hides a secret, keeping only its last characters.
+- The file and line shown in the logs are those of your code, even through the decorators.
+- Do not put `@logging.analyze` on a function that receives secrets: it logs its arguments.
 
 ## DictAsClass
 
-A dict whose keys are also read and written as attributes: `config.db.host` instead of
-`config["db"]["host"]`. Handy for a configuration or a JSON response.
+A dict whose keys are also attributes: `config.db.host` instead of `config["db"]["host"]`. Handy for a
+configuration or a JSON response.
 
 ```python
 from pratical import DictAsClass
@@ -86,17 +84,17 @@ config.users[0].name      # 'ada'        (dicts inside lists are converted too)
 config.db.port = 3307     # write an existing key, like config["db"]["port"] = 3307
 config.timeout = 30       # add a new key, like config["timeout"] = 30
 config.to_dict()          # {'db': {'host': 'localhost', 'port': 3307}, 'users': [{'name': 'ada'}], 'timeout': 30}
+config["items"]           # a key named like a dict method is only reachable this way
 ```
 
-Reading a missing attribute raises `AttributeError`. A key that has the name of a dict method (`items`,
-`keys`, `copy`...) is only reachable with `config["items"]`.
-
 ## Decorators
+
+Apply a decorator to a whole class, module or function in one call.
 
 ```python
 import logging
 
-from pratical import add_decorator, decorate_all_methods
+from pratical import add_decorator, decorate_all_methods, decorate_module_classes, decorate_module_functions
 
 
 @decorate_all_methods(logging.metric)   # every method except __dunder__ ones
@@ -106,22 +104,22 @@ class Service:
 
 add_decorator("requests.api", logging.analyze)       # a module, by object or by name
 add_decorator(Service, logging.metric)               # a class
-add_decorator(my_function, logging.metric)           # a function, replaced in its module
-add_decorator(instance.method, logging.metric)       # a method, replaced in its class
+add_decorator(my_function, logging.metric)           # a function
+add_decorator(instance.method, logging.metric)       # a method, for every instance
+
+decorate_module_functions("my_module", logging.metric, exclude=("main",))   # the functions of a module
+decorate_module_classes("my_module", logging.metric)                         # the methods of its classes
 ```
 
-`decorate_module_functions(module_name, decorator, exclude=())` and
-`decorate_module_classes(module_name, decorator, exclude=())` work on a module already imported.
-Only the code that reaches the object through its module or class sees the decorated version: a name
-already imported elsewhere with `from x import f` keeps the original function.
+Only the code that calls the object through its module or class sees the decorated version: a name already
+imported with `from x import f` keeps the original.
 
 ## Connection pool (`pratical[db]`)
 
-A SQLAlchemy connection pool shared by the whole program, for any database: the database is chosen by
-the URL only.
+A connection pool shared by the whole program, for any database: just change the URL.
 
 ```python
-from pratical import get_db, init_db
+from pratical import close_db, get_db, init_db
 
 db = init_db("mysql+pymysql://user:password@host/base", pool_size=10, timeout=30)   # once, at startup
 db.check()                # fails at once if the URL, the driver or the credentials are wrong
@@ -129,22 +127,20 @@ db.dialect                # 'MariaDB 10.11'
 
 with get_db().connection() as conn:       # one transaction: committed at the end, rolled back on error
     conn.exec_driver_sql("UPDATE person SET active = 1")
-with get_db().locked(f"person-{id}") as conn:   # same, one thread at a time per key (in this process)
+with get_db().locked(f"person-{id}") as conn:   # same, one thread at a time per key
     ...
+
+get_db().engine           # the SQLAlchemy engine, for everything else
+close_db()                # at the end of the program
 ```
 
-- The pool is a singleton: `init_db()` creates it once, `get_db()` returns it anywhere,
-  `close_db()` closes it.
-- Connections are checked before use (`pool_pre_ping`) and renewed every hour; the pool never opens
-  more than `pool_size` connections and waits up to `timeout` seconds for a free one.
-- `get_db().engine` gives access to the full SQLAlchemy engine, for everything else.
-- In-memory SQLite (`sqlite://`) uses a single connection shared by every thread, otherwise each
-  connection would see its own empty database.
+- `init_db()` once, then `get_db()` anywhere in the program.
+- At most `pool_size` connections, waiting up to `timeout` seconds for a free one.
+- Lost connections are replaced automatically.
 
 ### Usage example: query functions
 
-The library only provides the pool. Query functions depend on each project; here are the ones you can
-write in your own code, with named parameters (`:name`, the same syntax for every database):
+Query functions to write in your own project, with named parameters (`:name`, the same for every database):
 
 ```python
 import logging
@@ -184,9 +180,8 @@ count = execute("UPDATE person SET name = :name WHERE id = :id", {"name": "Ada",
 
 ## HTTP layer for MCP servers (`pratical[mcp]`)
 
-Everything the MCP servers built on the [MCP Python SDK](https://pypi.org/project/mcp/) v2 share:
-the `/version` and `/health` endpoints, CORS, Bearer token authentication and the uvicorn log
-configuration. A server's `main.py` becomes:
+Everything the MCP servers built on the [MCP Python SDK](https://pypi.org/project/mcp/) v2 share. A
+server's `main.py` becomes:
 
 ```python
 import logging
@@ -207,22 +202,25 @@ uvicorn.run(app, host=MCP_HOST, port=MCP_PORT,
             log_config=uvicorn_log_config(LOG_LEVEL, LOG_FORMAT, DATE_FORMAT))
 ```
 
-- `build_app(mcp, token="", *, host="127.0.0.1", public_paths=PUBLIC_PATHS, env="prod", log_level="INFO",
-  stateless_http=True)` returns the Starlette app: the MCP endpoint on `/mcp`, plus
-  - `GET /version`: `{"name", "version", "env", "log"}`, name and version taken from the `MCPServer`;
-  - `GET /health`: `{"status": "ok"}`, for the Docker `HEALTHCHECK`;
-  - CORS open to every origin, exposing the `mcp-session-id` header;
-  - the token authentication, **only when `token` is not empty**.
-- `TokenAuthMiddleware` can also be used alone:
-  `app.add_middleware(TokenAuthMiddleware, token=TOKEN, public_paths=("/version", "/health"))`.
-  Every request must carry `Authorization: Bearer <token>`, otherwise it gets a `401`. The paths in
-  `public_paths` (default `PUBLIC_PATHS`: `/version`, `/health`, `/favicon.ico`) and the CORS preflight
-  requests (`OPTIONS`) are let through. Every attempt is logged at `SECURITY` level with the MCP tool or
-  method called; the JSON body of authenticated requests is logged at `ANALYZE` level; the tokens are
-  never logged in clear.
-- `uvicorn_log_config(level, fmt, datefmt)` is the `log_config` of `uvicorn.run()`: the `uvicorn` and `mcp`
-  loggers propagate to the handler set by `setup_logging()`.
-- `mask` and `setup_logging` are re-exported, so `from basic import ...` becomes `from pratical.mcp import ...`.
+`build_app()` returns the application, with:
+
+- the MCP endpoint on `/mcp`;
+- `GET /version`: `{"name", "version", "env", "log"}`;
+- `GET /health`: `{"status": "ok"}`, for the Docker `HEALTHCHECK`;
+- CORS open to every origin;
+- when `token` is given, Bearer token authentication: a request without `Authorization: Bearer <token>`
+  gets a `401`, except on `/version`, `/health` and `/favicon.ico`. Every attempt is logged, without the
+  token in clear.
+
+The authentication can also be added to any Starlette application:
+
+```python
+from pratical.mcp import TokenAuthMiddleware
+
+app.add_middleware(TokenAuthMiddleware, token=TOKEN, public_paths=("/version", "/health"))
+```
+
+`uvicorn_log_config()` sends the uvicorn logs to the output set by `setup_logging()`.
 
 ## Development
 

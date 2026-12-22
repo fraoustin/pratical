@@ -29,8 +29,7 @@ Le pool de connexions a aussi besoin du pilote de votre base, par exemple `pymys
 
 ## Logs
 
-Importer `pratical` installe les niveaux supplémentaires : ils sont ensuite disponibles partout via le
-module `logging`, comme fonctions (`logging.audit(...)`) et comme méthodes des loggers (`logger.audit(...)`).
+Quatre niveaux de log supplémentaires, disponibles partout via `logging` dès que `pratical` est importé.
 
 | Niveau | Valeur | Usage |
 |---|---|---|
@@ -60,21 +59,20 @@ async def fetch(url: str) -> dict:
 
 
 logging.audit("File report.csv written")
-logging.security(f"Using API key {mask(api_key)}")   # jamais de secret en clair : '****x7Kq2'
+logger = logging.getLogger(__name__)
+logger.security(f"Using API key {mask(api_key)}")   # '****x7Kq2' : jamais de secret en clair
 ```
 
-- `setup_logging(level="METRIC", fmt=..., datefmt=..., rich_output=False)` met un seul handler sur le
-  logger racine et retire les handlers des autres loggers (`clean_log()`), qui remontent alors vers lui.
-  Un niveau inconnu devient `INFO`.
-- `mask(secret)` ne garde que les 5 derniers caractères d'un secret (ou le masque entièrement s'il est court).
+- `setup_logging(level="METRIC", fmt=..., datefmt=..., rich_output=False)` : une seule sortie pour tous
+  les loggers du programme.
+- `mask(secret)` : masque un secret en ne gardant que ses derniers caractères.
 - Le fichier et la ligne affichés dans les logs sont ceux de votre code, même à travers les décorateurs.
-- `@logging.analyze` écrit les arguments et le résultat avec `repr()` : ne pas l'utiliser sur des
-  fonctions qui reçoivent des secrets.
+- Ne mettez pas `@logging.analyze` sur une fonction qui reçoit des secrets : il logue ses arguments.
 
 ## DictAsClass
 
-Un dict dont les clés se lisent et s'écrivent aussi comme des attributs : `config.db.host` au lieu de
-`config["db"]["host"]`. Pratique pour manipuler une configuration ou une réponse JSON.
+Un dict dont les clés sont aussi des attributs : `config.db.host` au lieu de `config["db"]["host"]`.
+Pratique pour une configuration ou une réponse JSON.
 
 ```python
 from pratical import DictAsClass
@@ -86,17 +84,17 @@ config.users[0].name      # 'ada'        (les dicts contenus dans les listes son
 config.db.port = 3307     # écriture d'une clé existante, comme config["db"]["port"] = 3307
 config.timeout = 30       # ajout d'une nouvelle clé, comme config["timeout"] = 30
 config.to_dict()          # {'db': {'host': 'localhost', 'port': 3307}, 'users': [{'name': 'ada'}], 'timeout': 30}
+config["items"]           # une clé qui porte le nom d'une méthode de dict ne s'atteint que comme ça
 ```
 
-Lire un attribut absent lève `AttributeError`. Une clé qui porte le nom d'une méthode de dict (`items`,
-`keys`, `copy`…) n'est accessible que par `config["items"]`.
-
 ## Décorateurs
+
+Appliquer un décorateur à toute une classe, un module ou une fonction en un appel.
 
 ```python
 import logging
 
-from pratical import add_decorator, decorate_all_methods
+from pratical import add_decorator, decorate_all_methods, decorate_module_classes, decorate_module_functions
 
 
 @decorate_all_methods(logging.metric)   # toutes les méthodes sauf les __dunder__
@@ -106,22 +104,22 @@ class Service:
 
 add_decorator("requests.api", logging.analyze)       # un module, par objet ou par nom
 add_decorator(Service, logging.metric)               # une classe
-add_decorator(my_function, logging.metric)           # une fonction, remplacée dans son module
-add_decorator(instance.method, logging.metric)       # une méthode, remplacée dans sa classe
+add_decorator(my_function, logging.metric)           # une fonction
+add_decorator(instance.method, logging.metric)       # une méthode, pour toutes les instances
+
+decorate_module_functions("my_module", logging.metric, exclude=("main",))   # les fonctions d'un module
+decorate_module_classes("my_module", logging.metric)                         # les méthodes de ses classes
 ```
 
-`decorate_module_functions(module_name, decorator, exclude=())` et
-`decorate_module_classes(module_name, decorator, exclude=())` agissent sur un module déjà importé.
-Seul le code qui passe par le module ou la classe voit la version décorée : un nom déjà importé
-ailleurs avec `from x import f` garde la fonction d'origine.
+Seul le code qui appelle l'objet via son module ou sa classe voit la version décorée : un nom déjà importé
+avec `from x import f` garde l'original.
 
 ## Pool de connexions (`pratical[db]`)
 
-Un pool de connexions SQLAlchemy partagé par tout le programme, pour toute base de données : le choix de
-la base se fait uniquement par l'URL.
+Un pool de connexions partagé par tout le programme, pour toute base de données : il suffit de changer l'URL.
 
 ```python
-from pratical import get_db, init_db
+from pratical import close_db, get_db, init_db
 
 db = init_db("mysql+pymysql://user:password@host/base", pool_size=10, timeout=30)   # une fois, au démarrage
 db.check()                # échoue tout de suite si l'URL, le pilote ou les identifiants sont faux
@@ -129,22 +127,21 @@ db.dialect                # 'MariaDB 10.11'
 
 with get_db().connection() as conn:       # une transaction : validée à la fin, annulée en cas d'erreur
     conn.exec_driver_sql("UPDATE person SET active = 1")
-with get_db().locked(f"person-{id}") as conn:   # idem, un seul thread à la fois par clé (dans ce processus)
+with get_db().locked(f"person-{id}") as conn:   # idem, un seul thread à la fois par clé
     ...
+
+get_db().engine           # le moteur SQLAlchemy, pour tout le reste
+close_db()                # à la fin du programme
 ```
 
-- Le pool est un singleton : `init_db()` le crée une fois, `get_db()` le renvoie partout,
-  `close_db()` le ferme.
-- Les connexions sont vérifiées avant usage (`pool_pre_ping`) et renouvelées toutes les heures ; le pool
-  n'ouvre jamais plus de `pool_size` connexions et attend au plus `timeout` secondes qu'une se libère.
-- `get_db().engine` donne accès au moteur SQLAlchemy complet, pour tout le reste.
-- SQLite en mémoire (`sqlite://`) utilise une seule connexion partagée par tous les threads, sinon chaque
-  connexion verrait sa propre base vide.
+- `init_db()` une fois, puis `get_db()` partout dans le programme.
+- Au plus `pool_size` connexions, avec une attente d'au plus `timeout` secondes qu'une se libère.
+- Les connexions perdues sont remplacées automatiquement.
 
 ### Exemple d'usage : fonctions de requête
 
-La librairie ne fournit que le pool. Les fonctions de requête dépendent de chaque projet ; voici celles
-qu'on peut écrire dans son code, avec des paramètres nommés (`:nom`, la même syntaxe pour toutes les bases) :
+Des fonctions de requête à écrire dans votre projet, avec des paramètres nommés (`:nom`, les mêmes pour
+toutes les bases) :
 
 ```python
 import logging
@@ -184,9 +181,8 @@ count = execute("UPDATE person SET name = :name WHERE id = :id", {"name": "Ada",
 
 ## Couche HTTP des serveurs MCP (`pratical[mcp]`)
 
-Tout ce que partagent les serveurs MCP construits sur le [SDK MCP Python](https://pypi.org/project/mcp/) v2 :
-les endpoints `/version` et `/health`, le CORS, l'authentification par jeton Bearer et la configuration
-des logs d'uvicorn. Le `main.py` d'un serveur devient :
+Tout ce que partagent les serveurs MCP construits sur le [SDK MCP Python](https://pypi.org/project/mcp/) v2.
+Le `main.py` d'un serveur devient :
 
 ```python
 import logging
@@ -207,22 +203,25 @@ uvicorn.run(app, host=MCP_HOST, port=MCP_PORT,
             log_config=uvicorn_log_config(LOG_LEVEL, LOG_FORMAT, DATE_FORMAT))
 ```
 
-- `build_app(mcp, token="", *, host="127.0.0.1", public_paths=PUBLIC_PATHS, env="prod", log_level="INFO",
-  stateless_http=True)` renvoie l'application Starlette : l'endpoint MCP sur `/mcp`, plus
-  - `GET /version` : `{"name", "version", "env", "log"}`, nom et version tirés du `MCPServer` ;
-  - `GET /health` : `{"status": "ok"}`, pour le `HEALTHCHECK` Docker ;
-  - un CORS ouvert à toutes les origines, qui expose l'en-tête `mcp-session-id` ;
-  - l'authentification par jeton, **seulement si `token` n'est pas vide**.
-- `TokenAuthMiddleware` s'utilise aussi seul :
-  `app.add_middleware(TokenAuthMiddleware, token=TOKEN, public_paths=("/version", "/health"))`.
-  Chaque requête doit porter `Authorization: Bearer <token>`, sinon elle reçoit un `401`. Les chemins de
-  `public_paths` (par défaut `PUBLIC_PATHS` : `/version`, `/health`, `/favicon.ico`) et les requêtes CORS de
-  pré-vérification (`OPTIONS`) passent sans jeton. Chaque tentative est loguée au niveau `SECURITY` avec
-  l'outil ou la méthode MCP appelé ; le corps JSON des requêtes authentifiées est logué au niveau `ANALYZE` ;
-  les jetons ne sont jamais écrits en clair.
-- `uvicorn_log_config(level, fmt, datefmt)` est le `log_config` de `uvicorn.run()` : les loggers `uvicorn` et
-  `mcp` remontent vers le handler mis en place par `setup_logging()`.
-- `mask` et `setup_logging` sont réexportés : `from basic import ...` devient `from pratical.mcp import ...`.
+`build_app()` renvoie l'application, avec :
+
+- l'endpoint MCP sur `/mcp` ;
+- `GET /version` : `{"name", "version", "env", "log"}` ;
+- `GET /health` : `{"status": "ok"}`, pour le `HEALTHCHECK` Docker ;
+- un CORS ouvert à toutes les origines ;
+- si `token` est donné, l'authentification par jeton Bearer : une requête sans
+  `Authorization: Bearer <token>` reçoit un `401`, sauf sur `/version`, `/health` et `/favicon.ico`.
+  Chaque tentative est loguée, sans le jeton en clair.
+
+L'authentification peut aussi s'ajouter à n'importe quelle application Starlette :
+
+```python
+from pratical.mcp import TokenAuthMiddleware
+
+app.add_middleware(TokenAuthMiddleware, token=TOKEN, public_paths=("/version", "/health"))
+```
+
+`uvicorn_log_config()` envoie les logs d'uvicorn vers la sortie mise en place par `setup_logging()`.
 
 ## Développement
 
