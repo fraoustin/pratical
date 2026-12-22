@@ -7,6 +7,7 @@ Les tests sont ignores si SQLAlchemy n'est pas installe.
 import importlib.util
 import logging
 import os
+import sqlite3
 import tempfile
 import threading
 import time
@@ -19,6 +20,9 @@ if HAS_SQLALCHEMY:
 
     from pratical import dbpool
     from pratical.dbpool import DBPool, close_db, get_db, init_db
+
+    class CustomConnection(sqlite3.Connection):
+        """Classe de connexion sqlite3 passee au pilote par l'argument `factory`."""
 
     # Fonctions d'exemple du README (section "Connection pool"), recopiees a l'identique :
     # les tests ci-dessous verifient aussi que la documentation fonctionne.
@@ -202,6 +206,110 @@ class TestMemorySQLite(unittest.TestCase):
         thread.join()
         self.assertEqual(result, [[{"x": 1}]])
         self.assertTrue(db.dialect.startswith("SQLite"))
+
+
+@unittest.skipUnless(HAS_SQLALCHEMY, "SQLAlchemy n'est pas installe (pip install pratical[db])")
+class TestConnectArgs(unittest.TestCase):
+    """Les arguments supplementaires de init_db() / DBPool() arrivent au connect() du pilote."""
+
+    def setUp(self):
+        close_db()
+        self.addCleanup(close_db)
+
+    @staticmethod
+    def driver_connection(db):
+        with db.engine.connect() as conn:
+            return conn.connection.dbapi_connection
+
+    def test_kwargs_reach_the_driver(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        url = f"sqlite:///{os.path.join(tmpdir.name, 'test.db')}"
+        db = init_db(url, pool_size=2, timeout=5, factory=CustomConnection)
+        self.assertIsInstance(self.driver_connection(db), CustomConnection)
+
+    def test_kwargs_with_dbpool_directly(self):
+        db = DBPool("sqlite://", factory=CustomConnection)
+        self.assertIsInstance(self.driver_connection(db), CustomConnection)
+
+    def test_memory_sqlite_keeps_check_same_thread(self):
+        db = init_db("sqlite://", factory=CustomConnection)
+        self.assertIsInstance(self.driver_connection(db), CustomConnection)
+        execute("CREATE TABLE t (x INTEGER)")
+        errors = []
+
+        def other_thread():
+            try:
+                fetch_all("SELECT x FROM t")
+            except Exception as err:   # ProgrammingError si check_same_thread etait perdu
+                errors.append(err)
+
+        thread = threading.Thread(target=other_thread)
+        thread.start()
+        thread.join()
+        self.assertEqual(errors, [])
+
+    def test_without_kwargs(self):
+        db = init_db("sqlite://")
+        self.assertNotIsInstance(self.driver_connection(db), CustomConnection)
+
+
+@unittest.skipUnless(HAS_SQLALCHEMY, "SQLAlchemy n'est pas installe (pip install pratical[db])")
+class TestEngineArgs(unittest.TestCase):
+    """`engine_args` est transmis a create_engine()."""
+
+    def setUp(self):
+        close_db()
+        self.addCleanup(close_db)
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.url = f"sqlite:///{os.path.join(tmpdir.name, 'test.db')}"
+
+    def test_engine_args_reach_create_engine(self):
+        db = init_db(self.url, engine_args={"execution_options": {"app": "test"}})
+        self.assertEqual(db.engine.get_execution_options()["app"], "test")
+
+    def test_engine_args_override_the_defaults(self):
+        db = init_db(self.url, engine_args={"pool_recycle": 60})
+        self.assertEqual(db.engine.pool._recycle, 60)
+        self.assertEqual(init_db(self.url).engine.pool._recycle, 60)   # singleton : meme pool
+        close_db()
+        self.assertEqual(init_db(self.url).engine.pool._recycle, 3600)  # valeur par defaut
+
+    def test_pool_size_and_timeout_are_kept(self):
+        db = DBPool(self.url, pool_size=3, timeout=7, engine_args={"execution_options": {"app": "test"}})
+        self.assertEqual(db.engine.pool.size(), 3)
+        self.assertEqual(db.engine.pool._timeout, 7)
+
+    def test_argument_unknown_to_the_dialect_is_rejected(self):
+        """fast_executemany n'existe que pour SQL Server : SQLAlchemy le refuse pour SQLite."""
+        with self.assertRaises(TypeError):
+            init_db(self.url, engine_args={"fast_executemany": True})
+        self.assertIsNone(DBPool.get_instance())
+
+    def test_connect_args_of_engine_args_are_merged_with_kwargs(self):
+        class OtherConnection(sqlite3.Connection):
+            pass
+
+        db = init_db(self.url, engine_args={"connect_args": {"factory": OtherConnection}})
+        self.assertIsInstance(TestConnectArgs.driver_connection(db), OtherConnection)
+        close_db()
+        db = init_db(self.url, engine_args={"connect_args": {"factory": OtherConnection}},
+                     factory=CustomConnection)   # kwargs l'emporte
+        self.assertIsInstance(TestConnectArgs.driver_connection(db), CustomConnection)
+
+    def test_memory_sqlite_with_engine_args(self):
+        engine_args = {"execution_options": {"app": "test"}, "connect_args": {"factory": CustomConnection}}
+        db = init_db("sqlite://", engine_args=engine_args)
+        self.assertEqual(db.engine.get_execution_options()["app"], "test")
+        self.assertIsInstance(TestConnectArgs.driver_connection(db), CustomConnection)
+        self.assertIn("connect_args", engine_args)   # le dict de l'appelant n'est pas modifie
+        execute("CREATE TABLE t (x INTEGER)")
+        result = []
+        thread = threading.Thread(target=lambda: result.append(fetch_all("SELECT x FROM t")))
+        thread.start()
+        thread.join()
+        self.assertEqual(result, [[]])   # check_same_thread=False conserve
 
 
 @unittest.skipUnless(HAS_SQLALCHEMY, "SQLAlchemy n'est pas installe (pip install pratical[db])")

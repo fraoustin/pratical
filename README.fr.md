@@ -219,6 +219,11 @@ Un pool de connexions partagé par tout le programme, pour toute base de donnée
 from pratical import close_db, get_db, init_db
 
 db = init_db("mysql+pymysql://user:password@host/base", pool_size=10, timeout=30)   # une fois, au démarrage
+# ou, avec des arguments supplémentaires pour le pilote :
+# init_db("mysql+pymysql://user:password@host/base", charset="utf8mb4", ssl={"ca": "/etc/ssl/ca.pem"})
+# ou pour create_engine() de SQLAlchemy :
+# init_db("mssql+pyodbc://user:password@dsn", engine_args={"fast_executemany": True})
+# init_db("postgresql+psycopg2://user:password@host/base", engine_args={"executemany_mode": "values_plus_batch"})
 db.check()                # échoue tout de suite si l'URL, le pilote ou les identifiants sont faux
 db.dialect                # 'MariaDB 10.11'
 
@@ -233,6 +238,10 @@ close_db()                # à la fin du programme
 
 - `init_db()` une fois, puis `get_db()` partout dans le programme.
 - Au plus `pool_size` connexions, avec une attente d'au plus `timeout` secondes qu'une se libère.
+- Tout autre argument de `init_db()` est transmis au pilote de la base à l'ouverture d'une connexion
+  (SSL, jeu de caractères, délai de connexion…).
+- `engine_args` est transmis à `create_engine()` de SQLAlchemy (`fast_executemany`, `executemany_mode`,
+  `echo`, `isolation_level`…).
 - Les connexions perdues sont remplacées automatiquement.
 
 ### Exemple d'usage : fonctions de requête

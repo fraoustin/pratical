@@ -219,6 +219,11 @@ A connection pool shared by the whole program, for any database: just change the
 from pratical import close_db, get_db, init_db
 
 db = init_db("mysql+pymysql://user:password@host/base", pool_size=10, timeout=30)   # once, at startup
+# or, with extra arguments for the driver:
+# init_db("mysql+pymysql://user:password@host/base", charset="utf8mb4", ssl={"ca": "/etc/ssl/ca.pem"})
+# or for SQLAlchemy's create_engine():
+# init_db("mssql+pyodbc://user:password@dsn", engine_args={"fast_executemany": True})
+# init_db("postgresql+psycopg2://user:password@host/base", engine_args={"executemany_mode": "values_plus_batch"})
 db.check()                # fails at once if the URL, the driver or the credentials are wrong
 db.dialect                # 'MariaDB 10.11'
 
@@ -233,6 +238,10 @@ close_db()                # at the end of the program
 
 - `init_db()` once, then `get_db()` anywhere in the program.
 - At most `pool_size` connections, waiting up to `timeout` seconds for a free one.
+- Every other argument of `init_db()` is passed to the database driver when a connection is opened
+  (SSL, charset, connection timeout...).
+- `engine_args` is passed to SQLAlchemy's `create_engine()` (`fast_executemany`, `executemany_mode`,
+  `echo`, `isolation_level`...).
 - Lost connections are replaced automatically.
 
 ### Usage example: query functions
