@@ -15,6 +15,8 @@ try:
 except ImportError as err:   # pragma: no cover - depends on the installed extras
     raise ImportError("pratical.dbpool needs SQLAlchemy: pip install 'pratical[db]'") from err
 
+from .singletons import Singleton
+
 __all__ = ["DBPool", "init_db", "get_db", "close_db"]
 
 DIALECT_NAMES = {
@@ -33,18 +35,7 @@ def _is_memory_sqlite(url: str) -> bool:
     return parsed.get_backend_name() == "sqlite" and parsed.database in (None, "", ":memory:")
 
 
-class SingletonMeta(type):
-    """Metaclass: a single instance per class, created on the first call, thread-safe."""
-    _lock = threading.Lock()
-
-    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-        with SingletonMeta._lock:
-            if cls.__dict__.get("_instance") is None:
-                cls._instance = super().__call__(*args, **kwargs)
-        return cls._instance
-
-
-class DBPool(metaclass=SingletonMeta):
+class DBPool(Singleton):
     """
     Connection pool for any database supported by SQLAlchemy and its Python driver
     (MariaDB/MySQL, PostgreSQL, SQL Server, Oracle, SQLite...). The database is chosen by the URL only.
@@ -52,8 +43,6 @@ class DBPool(metaclass=SingletonMeta):
     Singleton: the first call creates the pool, the next ones return it (their arguments are ignored).
     close() disposes of the pool and allows a new one to be created.
     """
-    _instance: "DBPool | None" = None
-
     def __init__(self, url: str, pool_size: int = 10, timeout: int = 30) -> None:
         if _is_memory_sqlite(url):
             # in-memory SQLite: one database per connection, so a single connection shared by every thread
@@ -110,9 +99,10 @@ class DBPool(metaclass=SingletonMeta):
     def close(self) -> None:
         """Close every connection of the pool and forget the singleton."""
         self.engine.dispose()
-        with SingletonMeta._lock:
-            if type(self).__dict__.get("_instance") is self:
-                type(self)._instance = None
+        cls = type(self)
+        with cls._lock:   # lock of the singletons (reentrant): check and reset in one step
+            if cls.get_instance() is self:
+                cls.reset_instance()
 
 
 def init_db(url: str, pool_size: int = 10, timeout: int = 30) -> DBPool:
@@ -122,12 +112,14 @@ def init_db(url: str, pool_size: int = 10, timeout: int = 30) -> DBPool:
 
 def get_db() -> DBPool:
     """The pool created by init_db()."""
-    if DBPool._instance is None:
+    pool = DBPool.get_instance()
+    if pool is None:
         raise RuntimeError("Database pool not initialised: call init_db() at startup.")
-    return DBPool._instance
+    return pool
 
 
 def close_db() -> None:
     """Close the pool created by init_db(), if any."""
-    if DBPool._instance is not None:
-        DBPool._instance.close()
+    pool = DBPool.get_instance()
+    if pool is not None:
+        pool.close()

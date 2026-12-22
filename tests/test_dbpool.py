@@ -65,6 +65,12 @@ class TestSingleton(DBPoolTestCase):
         self.assertIs(DBPool(self.url), self.db)
         self.assertIs(get_db(), self.db)
 
+    def test_dbpool_is_a_singleton_class(self):
+        import pratical
+        self.assertTrue(issubclass(DBPool, pratical.Singleton))
+        self.assertFalse(hasattr(dbpool, "SingletonMeta"))
+        self.assertIs(DBPool.get_instance(), self.db)
+
     def test_get_db_before_init_raises(self):
         close_db()
         with self.assertRaises(RuntimeError):

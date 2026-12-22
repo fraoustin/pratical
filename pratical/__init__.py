@@ -4,6 +4,7 @@ pratical: basic building blocks shared by Python projects.
 - logs: custom logging levels (ANALYZE, METRIC, AUDIT, SECURITY), @logging.metric / @logging.analyze
   decorators, setup_logging(), mask() — installed as soon as `pratical` is imported;
 - config: ConfigParser whose sections inherit from each other through a `from` option, cast_value();
+- singletons: Singleton base class and @singleton decorator;
 - DictAsClass: a dict whose keys are also attributes;
 - decorate_all_methods / decorate_module_functions / decorate_module_classes / add_decorator:
   apply a decorator to a whole class, module or function;
@@ -19,6 +20,7 @@ from typing import Any, Callable
 from . import logs  # noqa: F401  (installs the custom logging levels on import)
 from .logs import clean_log, mask, setup_logging  # noqa: F401
 from .config import ConfigParser, InheritanceError, cast_value  # noqa: F401
+from .singletons import Singleton, singleton  # noqa: F401
 
 __version__ = "0.1.1"
 
@@ -26,6 +28,7 @@ __all__ = [
     "__version__",
     "logs", "clean_log", "mask", "setup_logging",
     "ConfigParser", "InheritanceError", "cast_value",
+    "Singleton", "singleton",
     "DictAsClass",
     "decorate_all_methods", "decorate_module_functions", "decorate_module_classes", "add_decorator",
 ]   # the dbpool names are not listed: `import *` must work without SQLAlchemy

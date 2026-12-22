@@ -8,6 +8,7 @@ Briques de base partagées par les projets Python :
   décorateurs `@logging.metric` et `@logging.analyze` (synchrones et asynchrones), `setup_logging()` et `mask()` ;
 - **config** : un `ConfigParser` dont les sections héritent les unes des autres via une option `from`, et
   `cast_value()` pour convertir une valeur en bool, int ou float ;
+- **singletons** : une classe de base `Singleton` et un décorateur `@singleton` : une seule instance par classe ;
 - **DictAsClass** : un dict dont les clés sont aussi des attributs, récursivement ;
 - **décorateurs** : appliquer un décorateur à toute une classe, un module ou une fonction en un appel ;
 - **dbpool** (optionnel) : un pool de connexions SQLAlchemy pour toute base de données (MariaDB/MySQL,
@@ -20,7 +21,7 @@ Nécessite Python 3.12 ou plus récent.
 ## Installation
 
 ```bash
-pip install pratical            # logs, ConfigParser, DictAsClass, décorateurs
+pip install pratical            # logs, ConfigParser, Singleton, DictAsClass, décorateurs
 pip install "pratical[db]"      # + pool de connexions (SQLAlchemy)
 pip install "pratical[mcp]"     # + couche HTTP des serveurs MCP (SDK MCP v2)
 pip install "pratical[db,mcp]"  # tout
@@ -129,6 +130,41 @@ config.read_string("[base]\nport = 8080\ndebug = true\n[dev]\nfrom = base\n")
 config.getvalue("dev", "port")       # 8080
 config["dev"].getvalue("debug")      # True
 ```
+
+## Singletons
+
+Une classe qui n'a qu'une seule instance : le premier appel la crée, les suivants la renvoient. Héritez de
+`Singleton` ou décorez la classe avec `@singleton`, au choix.
+
+```python
+from pratical import Singleton, singleton
+
+
+class Settings(Singleton):          # 1. hériter de Singleton
+    def __init__(self, path: str = "config.ini") -> None:
+        self.path = path
+
+
+@singleton                          # 2. ou décorer la classe
+class Cache:
+    def __init__(self) -> None:
+        self.data = {}
+
+
+a = Settings("prod.ini")
+b = Settings("other.ini")           # les arguments des appels suivants sont ignorés
+a is b                              # True
+b.path                              # 'prod.ini'
+Cache() is Cache()                  # True
+
+Settings.get_instance()             # l'instance, ou None si elle n'existe pas encore
+Settings.reset_instance()           # l'oublier : le prochain Settings(...) en crée une nouvelle
+```
+
+- Thread-safe.
+- Chaque classe a sa propre instance, sous-classes comprises.
+- Une classe décorée avec `@singleton` reste une classe normale : `isinstance()`, l'héritage, les méthodes
+  de classe, `abc.ABC`… continuent de fonctionner.
 
 ## DictAsClass
 
