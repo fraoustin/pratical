@@ -6,6 +6,8 @@ Briques de base partagées par les projets Python :
 
 - **logs** : quatre niveaux de log supplémentaires (`ANALYZE`, `METRIC`, `AUDIT`, `SECURITY`), les
   décorateurs `@logging.metric` et `@logging.analyze` (synchrones et asynchrones), `setup_logging()` et `mask()` ;
+- **config** : un `ConfigParser` dont les sections héritent les unes des autres via une option `from`, et
+  `cast_value()` pour convertir une valeur en bool, int ou float ;
 - **DictAsClass** : un dict dont les clés sont aussi des attributs, récursivement ;
 - **décorateurs** : appliquer un décorateur à toute une classe, un module ou une fonction en un appel ;
 - **dbpool** (optionnel) : un pool de connexions SQLAlchemy pour toute base de données (MariaDB/MySQL,
@@ -18,7 +20,7 @@ Nécessite Python 3.12 ou plus récent.
 ## Installation
 
 ```bash
-pip install pratical            # logs, DictAsClass, décorateurs
+pip install pratical            # logs, ConfigParser, DictAsClass, décorateurs
 pip install "pratical[db]"      # + pool de connexions (SQLAlchemy)
 pip install "pratical[mcp]"     # + couche HTTP des serveurs MCP (SDK MCP v2)
 pip install "pratical[db,mcp]"  # tout
@@ -68,6 +70,65 @@ logger.security(f"Using API key {mask(api_key)}")   # '****x7Kq2' : jamais de se
 - `mask(secret)` : masque un secret en ne gardant que ses derniers caractères.
 - Le fichier et la ligne affichés dans les logs sont ceux de votre code, même à travers les décorateurs.
 - Ne mettez pas `@logging.analyze` sur une fonction qui reçoit des secrets : il logue ses arguments.
+
+## Configuration avec héritage
+
+Le `ConfigParser` standard, dans lequel une section peut **hériter** des options d'une autre avec `from`.
+
+```ini
+[DEFAULT]
+vara = default vara
+
+[modeone]
+varb = varb
+varc = varc from mode one
+
+[modetwo]
+from = modeone
+varb = varb from modetwo
+vard = vard
+```
+
+```python
+from pratical import ConfigParser
+
+config = ConfigParser()
+config.read("config.ini", encoding="utf-8")
+
+config["modetwo"]["varc"]          # 'varc from mode one'  (hérité de modeone)
+config["modetwo"]["varb"]          # 'varb from modetwo'   (redéfini dans modetwo)
+config["modetwo"]["vara"]          # 'default vara'        (section DEFAULT)
+config.get("modetwo", "varc")      # idem avec get() ; getint(), getboolean()… fonctionnent aussi
+dict(config["modetwo"])            # toutes les options, héritées comprises
+config.ancestors("modetwo")        # ['modeone'] : les sections parentes, la plus proche d'abord
+
+config.set("modetwo", "vard", "nouvelle valeur")
+config.write()                     # réécrit dans config.ini
+```
+
+- Héritage sur plusieurs niveaux : une section peut hériter d'une section qui hérite elle-même.
+- La valeur la plus proche l'emporte : la section, puis ses parents, puis `DEFAULT`.
+- L'interpolation suit la section lue : avec `url = http://%(host)s:%(port)s` dans le parent, un enfant
+  qui redéfinit `port` obtient sa propre URL.
+- Une section parente inexistante ou une boucle (`a` hérite de `b`, `b` de `a`) lève `InheritanceError`.
+- `ConfigParser(inherited="extends")` utilise un autre nom d'option que `from`.
+- `write()` sans argument réécrit dans le fichier lu ; `write(fp)` écrit dans n'importe quel objet fichier.
+
+`cast_value()` convertit une valeur de configuration dans son type Python :
+
+```python
+from pratical import ConfigParser, cast_value
+
+cast_value("true")                   # True
+cast_value("8080")                   # 8080
+cast_value("3.14")                   # 3.14
+cast_value("localhost")              # 'localhost'  (inchangé)
+
+config = ConfigParser(converters={"value": cast_value})    # ajoute getvalue()
+config.read_string("[base]\nport = 8080\ndebug = true\n[dev]\nfrom = base\n")
+config.getvalue("dev", "port")       # 8080
+config["dev"].getvalue("debug")      # True
+```
 
 ## DictAsClass
 

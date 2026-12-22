@@ -6,6 +6,8 @@ Basic building blocks shared by Python projects:
 
 - **logs**: four extra logging levels (`ANALYZE`, `METRIC`, `AUDIT`, `SECURITY`), the `@logging.metric`
   and `@logging.analyze` decorators (sync and async), `setup_logging()` and `mask()`;
+- **config**: a `ConfigParser` whose sections inherit from each other through a `from` option, and
+  `cast_value()` to turn a value into a bool, int or float;
 - **DictAsClass**: a dict whose keys are also attributes, recursively;
 - **decorators**: apply a decorator to a whole class, module or function in one call;
 - **dbpool** (optional): a SQLAlchemy connection pool for any database (MariaDB/MySQL, PostgreSQL,
@@ -18,7 +20,7 @@ Requires Python 3.12 or later.
 ## Installation
 
 ```bash
-pip install pratical            # logs, DictAsClass, decorators
+pip install pratical            # logs, ConfigParser, DictAsClass, decorators
 pip install "pratical[db]"      # + connection pool (SQLAlchemy)
 pip install "pratical[mcp]"     # + HTTP layer for MCP servers (MCP SDK v2)
 pip install "pratical[db,mcp]"  # everything
@@ -68,6 +70,65 @@ logger.security(f"Using API key {mask(api_key)}")   # '****x7Kq2': never a secre
 - `mask(secret)`: hides a secret, keeping only its last characters.
 - The file and line shown in the logs are those of your code, even through the decorators.
 - Do not put `@logging.analyze` on a function that receives secrets: it logs its arguments.
+
+## Configuration with inheritance
+
+The standard `ConfigParser`, where a section can **inherit** the options of another one with `from`.
+
+```ini
+[DEFAULT]
+vara = default vara
+
+[modeone]
+varb = varb
+varc = varc from mode one
+
+[modetwo]
+from = modeone
+varb = varb from modetwo
+vard = vard
+```
+
+```python
+from pratical import ConfigParser
+
+config = ConfigParser()
+config.read("config.ini", encoding="utf-8")
+
+config["modetwo"]["varc"]          # 'varc from mode one'  (inherited from modeone)
+config["modetwo"]["varb"]          # 'varb from modetwo'   (redefined in modetwo)
+config["modetwo"]["vara"]          # 'default vara'        (DEFAULT section)
+config.get("modetwo", "varc")      # same with get(); getint(), getboolean()... also work
+dict(config["modetwo"])            # every option, the inherited ones included
+config.ancestors("modetwo")        # ['modeone']: the parent sections, closest first
+
+config.set("modetwo", "vard", "new value")
+config.write()                     # written back to config.ini
+```
+
+- Inheritance on several levels: a section can inherit from a section that inherits itself.
+- The closest value wins: the section, then its parents, then `DEFAULT`.
+- Interpolation follows the section that is read: with `url = http://%(host)s:%(port)s` in the parent,
+  a child that redefines `port` gets its own URL.
+- A missing parent section or a loop (`a` from `b`, `b` from `a`) raises `InheritanceError`.
+- `ConfigParser(inherited="extends")` uses another option name than `from`.
+- `write()` without argument writes back to the file read; `write(fp)` writes to any file object.
+
+`cast_value()` turns a configuration value into its Python type:
+
+```python
+from pratical import ConfigParser, cast_value
+
+cast_value("true")                   # True
+cast_value("8080")                   # 8080
+cast_value("3.14")                   # 3.14
+cast_value("localhost")              # 'localhost'  (unchanged)
+
+config = ConfigParser(converters={"value": cast_value})    # adds getvalue()
+config.read_string("[base]\nport = 8080\ndebug = true\n[dev]\nfrom = base\n")
+config.getvalue("dev", "port")       # 8080
+config["dev"].getvalue("debug")      # True
+```
 
 ## DictAsClass
 
