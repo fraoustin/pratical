@@ -5,13 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pratical"
 dynamic = ["version"]
-description = "Basic building blocks for Python projects: extra logging levels and decorators, ConfigParser with section inheritance, SQLAlchemy connection pool, attribute dict, HTTP layer for MCP servers."
+description = "Basic building blocks for Python projects: extra logging levels and decorators, ConfigParser with section inheritance, DB-API connection pool, attribute dict, HTTP layer for MCP servers."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "fraoustin" }]
-keywords = ["logging", "configparser", "singleton", "decorator", "connection pool", "sqlalchemy", "starlette", "mcp"]
+keywords = ["logging", "configparser", "singleton", "decorator", "connection pool", "dbapi", "sqlite", "starlette", "mcp"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -29,10 +29,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-db = ["sqlalchemy>=2.0,<3"]
 mcp = ["mcp>=2,<3"]
 test = [
-    "sqlalchemy>=2.0,<3",
     "mcp>=2,<3",
     "httpx>=0.27",
 ]

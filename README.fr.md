@@ -11,8 +11,7 @@ Briques de base partagées par les projets Python :
 - **singletons** : une classe de base `Singleton` et un décorateur `@singleton` : une seule instance par classe ;
 - **DictAsClass** : un dict dont les clés sont aussi des attributs, récursivement ;
 - **décorateurs** : appliquer un décorateur à toute une classe, un module ou une fonction en un appel ;
-- **dbpool** (optionnel) : un pool de connexions SQLAlchemy pour toute base de données (MariaDB/MySQL,
-  PostgreSQL, SQL Server, Oracle, SQLite…) ;
+- **dbpool** : un pool de connexions partagé par tout le programme, pour SQLite, PostgreSQL, MariaDB/MySQL… ;
 - **mcp** (optionnel) : la couche HTTP commune aux serveurs MCP : endpoints `/version` et `/health`, CORS,
   authentification par jeton Bearer, configuration des logs d'uvicorn.
 
@@ -21,14 +20,12 @@ Nécessite Python 3.12 ou plus récent.
 ## Installation
 
 ```bash
-pip install pratical            # logs, ConfigParser, Singleton, DictAsClass, décorateurs
-pip install "pratical[db]"      # + pool de connexions (SQLAlchemy)
+pip install pratical            # logs, ConfigParser, Singleton, DictAsClass, décorateurs, pool de connexions
 pip install "pratical[mcp]"     # + couche HTTP des serveurs MCP (SDK MCP v2)
-pip install "pratical[db,mcp]"  # tout
 ```
 
-Le pool de connexions a aussi besoin du pilote de votre base, par exemple `pymysql` (MariaDB/MySQL) ou
-`psycopg` (PostgreSQL).
+Le pool de connexions n'a besoin de rien pour SQLite (`sqlite3`, bibliothèque standard) ; pour une autre
+base, installez son pilote DB-API, par exemple `pymysql` (MariaDB/MySQL) ou `psycopg` (PostgreSQL).
 
 ## Logs
 
@@ -211,78 +208,105 @@ decorate_module_classes("my_module", logging.metric)                         # l
 Seul le code qui appelle l'objet via son module ou sa classe voit la version décorée : un nom déjà importé
 avec `from x import f` garde l'original.
 
-## Pool de connexions (`pratical[db]`)
+## Pool de connexions
 
-Un pool de connexions partagé par tout le programme, pour toute base de données : il suffit de changer l'URL.
+Un pool de connexions partagé par tout le programme : créez-le une fois au démarrage, puis utilisez-le
+partout. SQLite fonctionne tel quel ; pour PostgreSQL ou MariaDB/MySQL, installez `psycopg` ou `pymysql`.
 
 ```python
 from pratical import close_db, get_db, init_db
 
-db = init_db("mysql+pymysql://user:password@host/base", pool_size=10, timeout=30)   # une fois, au démarrage
-# ou, avec des arguments supplémentaires pour le pilote :
-# init_db("mysql+pymysql://user:password@host/base", charset="utf8mb4", ssl={"ca": "/etc/ssl/ca.pem"})
-# ou pour create_engine() de SQLAlchemy :
-# init_db("mssql+pyodbc://user:password@dsn", engine_args={"fast_executemany": True})
-# init_db("postgresql+psycopg2://user:password@host/base", engine_args={"executemany_mode": "values_plus_batch"})
-db.check()                # échoue tout de suite si l'URL, le pilote ou les identifiants sont faux
-db.dialect                # 'MariaDB 10.11'
+db = init_db("data/app.db")             # SQLite, une fois, au démarrage
 
-with get_db().connection() as conn:       # une transaction : validée à la fin, annulée en cas d'erreur
-    conn.exec_driver_sql("UPDATE person SET active = 1")
-with get_db().locked(f"person-{id}") as conn:   # idem, un seul thread à la fois par clé
+with get_db().connection() as conn:     # une transaction : validée à la fin, annulée en cas d'erreur
+    conn.cursor().execute("UPDATE person SET active = 1")
+
+with get_db().locked(f"person-{id}") as conn:   # idem, mais un seul thread à la fois par clé
     ...
 
-get_db().engine           # le moteur SQLAlchemy, pour tout le reste
-close_db()                # à la fin du programme
+close_db()                              # à la fin du programme
 ```
 
-- `init_db()` une fois, puis `get_db()` partout dans le programme.
-- Au plus `pool_size` connexions, avec une attente d'au plus `timeout` secondes qu'une se libère.
-- Tout autre argument de `init_db()` est transmis au pilote de la base à l'ouverture d'une connexion
-  (SSL, jeu de caractères, délai de connexion…).
-- `engine_args` est transmis à `create_engine()` de SQLAlchemy (`fast_executemany`, `executemany_mode`,
-  `echo`, `isolation_level`…).
-- Les connexions perdues sont remplacées automatiquement.
+PostgreSQL (`pip install "psycopg[binary]"`) :
+
+```python
+import psycopg
+
+from pratical import init_db
+
+db = init_db(driver=psycopg, host="db.example.com", port=5432, dbname="app",
+             user="app", password=DB_PASSWORD, pool_size=10)
+```
+
+MariaDB / MySQL (`pip install pymysql`) :
+
+```python
+import pymysql
+
+from pratical import init_db
+
+db = init_db(driver=pymysql, host="db.example.com", port=3306, database="app",
+             user="app", password=DB_PASSWORD, charset="utf8mb4", pool_size=10)
+```
+
+- `init_db()` une fois, puis `get_db()` partout dans le programme ; il échoue tout de suite si la base est
+  injoignable.
+- Les arguments de connexion (`host`, `user`, `password`, `ssl`…) sont ceux du pilote de la base.
+- `pool_size` (5) : nombre de connexions ; `timeout` (30 s) : attente maximale d'une connexion libre.
+- `on_connect` : une fonction appelée avec chaque nouvelle connexion, par exemple pour régler la session.
+- `db.check()` : vérifie que la base est joignable.
 
 ### Exemple d'usage : fonctions de requête
 
-Des fonctions de requête à écrire dans votre projet, avec des paramètres nommés (`:nom`, les mêmes pour
-toutes les bases) :
+Des fonctions de requête à écrire dans votre projet. Les paramètres dépendent de la base : `%s` ou
+`%(nom)s` pour PostgreSQL et MariaDB, `?` ou `:nom` pour SQLite.
 
 ```python
 import logging
 
-from sqlalchemy import text
-
 from pratical import get_db
 
 
-def fetch_all(sql: str, params: dict | None = None) -> list[dict]:
-    """Run a query with named parameters (':name') and return the rows as dicts."""
+def fetch_all(sql: str, params: dict | tuple = ()) -> list[dict]:
+    """Run a query and return the rows as dicts."""
     logging.analyze(f"SQL: {sql} | params={params}")
     with get_db().connection() as conn:
-        return [dict(row) for row in conn.execute(text(sql), params or {}).mappings()]
+        cursor = conn.cursor()
+        try:
+            cursor.execute(sql, params)
+            columns = [col[0] for col in cursor.description]
+            return [dict(zip(columns, row)) for row in cursor.fetchall()]
+        finally:
+            cursor.close()
 
 
-def fetch_one(sql: str, params: dict | None = None) -> dict | None:
+def fetch_one(sql: str, params: dict | tuple = ()) -> dict | None:
     """Like fetch_all(), but return only the first row, or None."""
     rows = fetch_all(sql, params)
     return rows[0] if rows else None
 
 
-def execute(sql: str, params: dict | list[dict] | None = None) -> int:
+def execute(sql: str, params: dict | tuple | list = ()) -> int:
     """Run a write statement in its own transaction; return the number of rows affected.
 
-    A list of dicts as `params` runs the statement once per dict.
+    A list of parameter sets runs the statement once per set.
     """
     logging.analyze(f"SQL: {sql} | params={params}")
     with get_db().connection() as conn:
-        return conn.execute(text(sql), params or {}).rowcount
+        cursor = conn.cursor()
+        try:
+            if isinstance(params, list):
+                cursor.executemany(sql, params)
+            else:
+                cursor.execute(sql, params)
+            return cursor.rowcount
+        finally:
+            cursor.close()
 
 
-rows = fetch_all("SELECT id, name FROM person WHERE name = :name", {"name": "Ada"})   # liste de dicts
-row = fetch_one("SELECT * FROM person WHERE id = :id", {"id": 1})                      # dict ou None
-count = execute("UPDATE person SET name = :name WHERE id = :id", {"name": "Ada", "id": 1})
+rows = fetch_all("SELECT id, name FROM person WHERE name = %(name)s", {"name": "Ada"})   # liste de dicts
+row = fetch_one("SELECT * FROM person WHERE id = %s", (1,))                                # dict ou None
+count = execute("UPDATE person SET name = %(name)s WHERE id = %(id)s", {"name": "Ada", "id": 1})
 ```
 
 ## Couche HTTP des serveurs MCP (`pratical[mcp]`)
@@ -337,8 +361,8 @@ python3.12 -m venv .venv
 .venv/bin/python -m unittest                # lancer les tests
 ```
 
-Les tests n'utilisent que `unittest` ; ceux de `dbpool` et de `mcp` sont ignorés si leur extra n'est pas
-installé. `dbpool` est testé avec SQLite, aucun serveur de base n'est nécessaire.
+Les tests n'utilisent que `unittest` ; ceux de `mcp` sont ignorés si son extra n'est pas installé.
+`dbpool` est testé avec SQLite et un faux pilote DB-API, aucun serveur de base n'est nécessaire.
 
 ## Licence
 

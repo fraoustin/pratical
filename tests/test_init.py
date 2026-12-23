@@ -425,7 +425,14 @@ class TestPackage(unittest.TestCase):
         import pratical
         for name in pratical.__all__:
             self.assertTrue(hasattr(pratical, name), name)
-        self.assertNotIn("DBPool", pratical.__all__)
+        self.assertNotIn("build_app", pratical.__all__)   # pratical.mcp needs the extra [mcp]
+
+    def test_dbpool_names_are_exported(self):
+        import pratical
+        from pratical import dbpool
+        for name in ("DBPool", "init_db", "get_db", "close_db"):
+            self.assertIn(name, pratical.__all__)
+            self.assertIs(getattr(pratical, name), getattr(dbpool, name))
 
 
 if __name__ == "__main__":

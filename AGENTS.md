@@ -11,9 +11,8 @@ Toute modification suit les règles ci-dessous.
 - Dépendance obligatoire unique : `rich`. Tout le reste est un **extra optionnel** :
   | Extra | Dépendances | Module |
   |---|---|---|
-  | `db` | `sqlalchemy>=2.0,<3` | `pratical/dbpool.py` |
   | `mcp` | `mcp>=2,<3` (SDK MCP, apporte Starlette et uvicorn) | `pratical/mcp.py` |
-  | `test` | les deux précédents + `httpx` | tests |
+  | `test` | `mcp` + `httpx` | tests |
   | `dev` | `test` + `build`, `twine` | publication |
 - Tests : `unittest` uniquement (pas de pytest obligatoire).
 
@@ -22,15 +21,15 @@ Toute modification suit les règles ci-dessous.
 ```
 pratical/                    # racine du dépôt
 ├── pratical/
-│   ├── __init__.py          # __version__, DictAsClass, décorateurs, exports, import paresseux de dbpool
+│   ├── __init__.py          # __version__, DictAsClass, décorateurs, exports
 │   ├── logs.py              # niveaux ANALYZE/METRIC/AUDIT/SECURITY, @logging.metric/@logging.analyze, setup_logging, mask
-│   ├── dbpool.py            # extra [db] : pool SQLAlchemy (DBPool, init_db, get_db, close_db)
+│   ├── dbpool.py            # pool DB-API 2.0, sqlite3 par défaut, sans dépendance (DBPool, init_db, get_db, close_db)
 │   └── mcp.py               # extra [mcp] : couche HTTP des serveurs MCP (build_app, TokenAuthMiddleware, /version, /health, uvicorn_log_config)
 ├── tests/
 │   ├── __init__.py
 │   └── test_<module>.py     # un fichier de tests par module de pratical/
 ├── pyproject.toml
-├── requirements.txt         # environnement de dev : -e .[db,mcp,dev]
+├── requirements.txt         # environnement de dev : -e .[mcp,dev]
 ├── README.md                # documentation en anglais (affichée sur PyPI)
 ├── README.fr.md             # documentation en français, même contenu
 ├── LICENSE                  # MIT
@@ -47,7 +46,7 @@ pratical/                    # racine du dépôt
 - **Aucun effet de bord à l'import, sauf dans `logs.py`** : l'installation des niveaux de log sur le
   module `logging` et le thème Rich sont la raison d'être de ce module, et ils sont documentés.
 - **Dépendances optionnelles** : un module qui dépend d'un extra lève, à l'import, un `ImportError` qui
-  indique l'extra à installer (`pip install 'pratical[db]'`). `import pratical` doit toujours fonctionner
+  indique l'extra à installer (`pip install 'pratical[mcp]'`). `import pratical` doit toujours fonctionner
   avec la seule dépendance `rich`. Les noms d'un module optionnel exposés par `pratical` passent par le
   `__getattr__` paresseux de `__init__.py` et ne figurent pas dans `__all__`.
 - **Compatibilité** : les projets existants utilisent `from pratical import init_db, get_db`,
@@ -65,7 +64,7 @@ pratical/                    # racine du dépôt
 
 - Chaque fonction ou classe publique a des tests, y compris les cas d'erreur.
 - Les tests d'un module optionnel sont ignorés (`unittest.skipUnless`) si son extra n'est pas installé.
-- `dbpool` se teste avec SQLite dans un dossier temporaire : jamais de vraie base ni de réseau.
+- `dbpool` se teste avec SQLite dans un dossier temporaire et un faux pilote DB-API : jamais de vraie base ni de réseau.
 - Un test qui modifie un état global (`logging`, `sys.modules`, singleton) le restaure (`tearDown`, `addCleanup`).
 - Lancer : `.venv/bin/python -m unittest`.
 

@@ -8,7 +8,7 @@ pratical: basic building blocks shared by Python projects.
 - DictAsClass: a dict whose keys are also attributes;
 - decorate_all_methods / decorate_module_functions / decorate_module_classes / add_decorator:
   apply a decorator to a whole class, module or function;
-- dbpool (extra `pratical[db]`): SQLAlchemy connection pool — DBPool, init_db, get_db, close_db;
+- dbpool: connection pool for any DB-API 2.0 driver (sqlite3 by default) — DBPool, init_db, get_db, close_db;
 - mcp (extra `pratical[mcp]`): HTTP layer of the MCP servers — build_app, TokenAuthMiddleware, uvicorn_log_config.
 """
 import importlib
@@ -21,6 +21,7 @@ from . import logs  # noqa: F401  (installs the custom logging levels on import)
 from .logs import clean_log, mask, setup_logging  # noqa: F401
 from .config import ConfigParser, InheritanceError, cast_value  # noqa: F401
 from .singletons import Singleton, singleton  # noqa: F401
+from .dbpool import DBPool, close_db, get_db, init_db  # noqa: F401
 
 __version__ = "0.2.0"
 
@@ -29,20 +30,10 @@ __all__ = [
     "logs", "clean_log", "mask", "setup_logging",
     "ConfigParser", "InheritanceError", "cast_value",
     "Singleton", "singleton",
+    "DBPool", "init_db", "get_db", "close_db",
     "DictAsClass",
     "decorate_all_methods", "decorate_module_functions", "decorate_module_classes", "add_decorator",
-]   # the dbpool names are not listed: `import *` must work without SQLAlchemy
-
-# Names served lazily by the optional `dbpool` module (needs SQLAlchemy: pip install pratical[db]).
-_DBPOOL_NAMES = {"DBPool", "init_db", "get_db", "close_db"}
-
-
-def __getattr__(name: str) -> Any:
-    """Import the optional modules only when one of their names is used."""
-    if name in _DBPOOL_NAMES:
-        from . import dbpool
-        return getattr(dbpool, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+]
 
 
 ################ DictAsClass ##########################################

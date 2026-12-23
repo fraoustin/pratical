@@ -1,10 +1,9 @@
 """
-Tests unitaires pour pratical/dbpool.py (extra `pratical[db]`).
+Tests unitaires pour pratical/dbpool.py.
 
-Utilise une base SQLite dans un fichier temporaire : aucun serveur n'est necessaire.
-Les tests sont ignores si SQLAlchemy n'est pas installe.
+Utilise sqlite3 (bibliotheque standard) dans un dossier temporaire, et un faux pilote DB-API pour
+le chemin generique : aucun serveur ni dependance n'est necessaire.
 """
-import importlib.util
 import logging
 import os
 import sqlite3
@@ -12,50 +11,99 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
-HAS_SQLALCHEMY = importlib.util.find_spec("sqlalchemy") is not None
-
-if HAS_SQLALCHEMY:
-    from sqlalchemy import text
-
-    from pratical import dbpool
-    from pratical.dbpool import DBPool, close_db, get_db, init_db
-
-    class CustomConnection(sqlite3.Connection):
-        """Classe de connexion sqlite3 passee au pilote par l'argument `factory`."""
-
-    # Fonctions d'exemple du README (section "Connection pool"), recopiees a l'identique :
-    # les tests ci-dessous verifient aussi que la documentation fonctionne.
-    def fetch_all(sql: str, params: dict | None = None) -> list[dict]:
-        """Run a query with named parameters (':name') and return the rows as dicts."""
-        logging.analyze(f"SQL: {sql} | params={params}")
-        with get_db().connection() as conn:
-            return [dict(row) for row in conn.execute(text(sql), params or {}).mappings()]
-
-    def fetch_one(sql: str, params: dict | None = None) -> dict | None:
-        """Like fetch_all(), but return only the first row, or None."""
-        rows = fetch_all(sql, params)
-        return rows[0] if rows else None
-
-    def execute(sql: str, params: dict | list[dict] | None = None) -> int:
-        """Run a write statement in its own transaction; return the number of rows affected.
-
-        A list of dicts as `params` runs the statement once per dict.
-        """
-        logging.analyze(f"SQL: {sql} | params={params}")
-        with get_db().connection() as conn:
-            return conn.execute(text(sql), params or {}).rowcount
+from pratical import dbpool
+from pratical.dbpool import DBPool, close_db, get_db, init_db
 
 
-@unittest.skipUnless(HAS_SQLALCHEMY, "SQLAlchemy n'est pas installe (pip install pratical[db])")
+class CustomConnection(sqlite3.Connection):
+    """Classe de connexion sqlite3 passee au pilote par l'argument `factory`."""
+
+
+# Fonctions d'exemple du README (section "Connection pool"), recopiees a l'identique :
+# les tests ci-dessous verifient aussi que la documentation fonctionne.
+def fetch_all(sql: str, params: dict | tuple = ()) -> list[dict]:
+    """Run a query and return the rows as dicts."""
+    logging.analyze(f"SQL: {sql} | params={params}")
+    with get_db().connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(sql, params)
+            columns = [col[0] for col in cursor.description]
+            return [dict(zip(columns, row)) for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+
+
+def fetch_one(sql: str, params: dict | tuple = ()) -> dict | None:
+    """Like fetch_all(), but return only the first row, or None."""
+    rows = fetch_all(sql, params)
+    return rows[0] if rows else None
+
+
+def execute(sql: str, params: dict | tuple | list = ()) -> int:
+    """Run a write statement in its own transaction; return the number of rows affected.
+
+    A list of parameter sets runs the statement once per set.
+    """
+    logging.analyze(f"SQL: {sql} | params={params}")
+    with get_db().connection() as conn:
+        cursor = conn.cursor()
+        try:
+            if isinstance(params, list):
+                cursor.executemany(sql, params)
+            else:
+                cursor.execute(sql, params)
+            return cursor.rowcount
+        finally:
+            cursor.close()
+
+
+class FakeConnection:
+    """Connexion DB-API minimale qui enregistre les appels."""
+
+    def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+        self.commits = 0
+        self.rollbacks = 0
+        self.closed = False
+        self.broken = False
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        if self.broken:
+            raise OSError("connection lost")
+        self.rollbacks += 1
+
+    def close(self):
+        self.closed = True
+
+
+def fake_driver():
+    """Faux module DB-API : connect() cree une FakeConnection, gardee dans `created`."""
+    created = []
+
+    def connect(*args, **kwargs):
+        conn = FakeConnection(*args, **kwargs)
+        created.append(conn)
+        return conn
+
+    return SimpleNamespace(connect=connect, paramstyle="pyformat", created=created)
+
+
 class DBPoolTestCase(unittest.TestCase):
-    """Cree un pool SQLite neuf pour chaque test et le ferme ensuite."""
+    """Cree un pool SQLite (fichier temporaire) neuf pour chaque test et le ferme ensuite."""
 
     def setUp(self):
         close_db()
         self.tmpdir = tempfile.TemporaryDirectory()
-        self.url = f"sqlite:///{os.path.join(self.tmpdir.name, 'test.db')}"
-        self.db = init_db(self.url, pool_size=2, timeout=5)
+        self.path = os.path.join(self.tmpdir.name, "test.db")
+        self.db = init_db(self.path, pool_size=2, timeout=5)
         execute("CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
 
     def tearDown(self):
@@ -65,14 +113,13 @@ class DBPoolTestCase(unittest.TestCase):
 
 class TestSingleton(DBPoolTestCase):
     def test_init_db_returns_the_same_instance(self):
-        self.assertIs(init_db("sqlite://"), self.db)
-        self.assertIs(DBPool(self.url), self.db)
+        self.assertIs(init_db(":memory:"), self.db)
+        self.assertIs(DBPool(self.path), self.db)
         self.assertIs(get_db(), self.db)
 
     def test_dbpool_is_a_singleton_class(self):
         import pratical
         self.assertTrue(issubclass(DBPool, pratical.Singleton))
-        self.assertFalse(hasattr(dbpool, "SingletonMeta"))
         self.assertIs(DBPool.get_instance(), self.db)
 
     def test_get_db_before_init_raises(self):
@@ -82,7 +129,7 @@ class TestSingleton(DBPoolTestCase):
 
     def test_close_allows_a_new_pool(self):
         self.db.close()
-        other = init_db(self.url)
+        other = init_db(self.path)
         self.addCleanup(other.close)
         self.assertIsNot(other, self.db)
 
@@ -90,12 +137,23 @@ class TestSingleton(DBPoolTestCase):
         close_db()
         close_db()
 
+    def test_closed_pool_refuses_connections(self):
+        self.db.close()
+        with self.assertRaises(RuntimeError):
+            with self.db.connection():
+                pass
+
     def test_package_exposes_dbpool_names(self):
         import pratical
         self.assertIs(pratical.init_db, init_db)
         self.assertIs(pratical.get_db, get_db)
         self.assertIs(pratical.close_db, close_db)
         self.assertIs(pratical.DBPool, DBPool)
+
+    def test_no_sqlalchemy(self):
+        self.assertFalse(hasattr(self.db, "engine"))
+        with open(dbpool.__file__, encoding="utf-8") as f:
+            self.assertNotIn("import sqlalchemy", f.read().lower())
 
     def test_query_helpers_are_not_part_of_the_library(self):
         import pratical
@@ -111,12 +169,12 @@ class TestReadmeExamples(DBPoolTestCase):
         self.assertEqual(count, 2)
         rows = fetch_all("SELECT id, name FROM person ORDER BY id")
         self.assertEqual(rows, [{"id": 1, "name": "Ada"}, {"id": 2, "name": "Alan"}])
-        self.assertIs(type(rows[0]), dict)
 
     def test_fetch_all_with_params(self):
-        execute("INSERT INTO person (name) VALUES (:name)", [{"name": "Ada"}, {"name": "Alan"}])
-        rows = fetch_all("SELECT name FROM person WHERE name = :name", {"name": "Alan"})
-        self.assertEqual(rows, [{"name": "Alan"}])
+        execute("INSERT INTO person (name) VALUES (?)", [("Ada",), ("Alan",)])
+        self.assertEqual(fetch_all("SELECT name FROM person WHERE name = ?", ("Alan",)), [{"name": "Alan"}])
+        self.assertEqual(fetch_all("SELECT name FROM person WHERE name = :name", {"name": "Ada"}),
+                         [{"name": "Ada"}])
 
     def test_fetch_one(self):
         execute("INSERT INTO person (name) VALUES (:name)", {"name": "Ada"})
@@ -132,15 +190,24 @@ class TestReadmeExamples(DBPoolTestCase):
 class TestTransactions(DBPoolTestCase):
     def test_connection_commits_at_the_end(self):
         with self.db.connection() as conn:
-            conn.exec_driver_sql("INSERT INTO person (name) VALUES ('Ada')")
+            conn.execute("INSERT INTO person (name) VALUES ('Ada')")
         self.assertEqual(len(fetch_all("SELECT * FROM person")), 1)
 
     def test_connection_rolls_back_on_error(self):
         with self.assertRaises(ValueError):
             with self.db.connection() as conn:
-                conn.exec_driver_sql("INSERT INTO person (name) VALUES ('Ada')")
+                conn.execute("INSERT INTO person (name) VALUES ('Ada')")
                 raise ValueError("cancel")
         self.assertEqual(fetch_all("SELECT * FROM person"), [])
+
+    def test_locked_commits_and_rolls_back(self):
+        with self.db.locked("person") as conn:
+            conn.execute("INSERT INTO person (name) VALUES ('Ada')")
+        with self.assertRaises(ValueError):
+            with self.db.locked("person") as conn:
+                conn.execute("INSERT INTO person (name) VALUES ('Alan')")
+                raise ValueError("cancel")
+        self.assertEqual(fetch_all("SELECT name FROM person"), [{"name": "Ada"}])
 
     def test_locked_serialises_the_same_key(self):
         events = []
@@ -164,166 +231,242 @@ class TestTransactions(DBPoolTestCase):
         self.assertIs(self.db._get_lock("a"), self.db._get_lock("a"))
         self.assertIsNot(self.db._get_lock("a"), self.db._get_lock("b"))
 
+    def test_connections_are_given_back(self):
+        for _ in range(5):   # pool_size=2 : bloquerait si une connexion n'etait pas rendue
+            with self.db.connection():
+                pass
+        self.assertEqual(self.db._pool.qsize(), 2)
 
-class TestInfo(DBPoolTestCase):
+    def test_threads_share_the_pool(self):
+        errors = []
+
+        def worker(i):
+            try:
+                execute("INSERT INTO person (name) VALUES (?)", (f"n{i}",))
+            except Exception as err:
+                errors.append(err)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(10)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(fetch_one("SELECT COUNT(*) AS n FROM person"), {"n": 10})
+
+
+class TestPool(DBPoolTestCase):
+    def test_timeout_when_no_free_connection(self):
+        close_db()
+        db = init_db(self.path, pool_size=1, timeout=0.1)
+        with db.connection():
+            with self.assertRaises(TimeoutError):
+                with db.connection():
+                    pass
+
+    def test_sqlite_options(self):
+        with self.db.connection() as conn:
+            self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+            self.assertEqual(conn.execute("PRAGMA synchronous").fetchone()[0], 1)   # NORMAL
+        self.assertEqual(self.db.pool_size, 2)
+        self.assertEqual(self.db.paramstyle, "qmark")
+
     def test_check_succeeds_on_valid_database(self):
         self.db.check()
 
-    def test_dialect_name_and_version(self):
-        self.db.check()   # server_version_info is known once connected
-        self.assertTrue(self.db.dialect.startswith("SQLite"))
-
-    def test_dialect_names_cover_main_databases(self):
-        for name in ("mysql", "mariadb", "postgresql", "mssql", "oracle", "sqlite"):
-            self.assertIn(name, dbpool.DIALECT_NAMES)
-
-
-@unittest.skipUnless(HAS_SQLALCHEMY, "SQLAlchemy n'est pas installe (pip install pratical[db])")
-class TestMemorySQLite(unittest.TestCase):
-    """SQLite en memoire : une seule connexion partagee, sinon chaque connexion aurait sa propre base."""
-
-    def setUp(self):
+    def test_invalid_pool_size(self):
         close_db()
+        with self.assertRaises(ValueError):
+            init_db(self.path, pool_size=0)
+        self.assertIsNone(DBPool.get_instance())
 
-    def tearDown(self):
+    def test_unreachable_database_fails_at_init(self):
         close_db()
+        with self.assertRaises(sqlite3.OperationalError):
+            init_db("/nonexistent_dir_for_pratical_tests/test.db")
+        self.assertIsNone(DBPool.get_instance())
 
-    def test_memory_urls_are_detected(self):
-        self.assertTrue(dbpool._is_memory_sqlite("sqlite://"))
-        self.assertTrue(dbpool._is_memory_sqlite("sqlite:///:memory:"))
-        self.assertFalse(dbpool._is_memory_sqlite("sqlite:////tmp/base.db"))
-        self.assertFalse(dbpool._is_memory_sqlite("mysql+pymysql://user:pwd@host/base"))
+    def test_file_uri_errors_are_raised(self):
+        close_db()
+        with self.assertRaises(sqlite3.OperationalError):
+            DBPool("file:/nonexistent_dir_for_pratical_tests/x.db?mode=ro")
 
-    def test_memory_database_is_shared_between_connections_and_threads(self):
-        db = init_db("sqlite://")
-        db.check()
-        execute("CREATE TABLE t (x INTEGER)")
-        execute("INSERT INTO t (x) VALUES (1)")
+    def test_recycle_renews_old_connections(self):
+        close_db()
+        db = init_db(self.path, pool_size=1, recycle=0)
+        with db.connection() as first:
+            pass
+        time.sleep(0.01)
+        with db.connection() as second:
+            pass
+        self.assertIsNot(first, second)
+        with self.assertRaises(sqlite3.ProgrammingError):   # l'ancienne connexion a ete fermee
+            first.execute("SELECT 1")
 
-        result = []
-        thread = threading.Thread(target=lambda: result.append(fetch_all("SELECT x FROM t")))
-        thread.start()
-        thread.join()
-        self.assertEqual(result, [[{"x": 1}]])
-        self.assertTrue(db.dialect.startswith("SQLite"))
+    def test_without_recycle_connections_are_kept(self):
+        close_db()
+        db = init_db(self.path, pool_size=1, recycle=None)
+        with db.connection() as first:
+            pass
+        with db.connection() as second:
+            pass
+        self.assertIs(first, second)
 
 
-@unittest.skipUnless(HAS_SQLALCHEMY, "SQLAlchemy n'est pas installe (pip install pratical[db])")
-class TestConnectArgs(unittest.TestCase):
-    """Les arguments supplementaires de init_db() / DBPool() arrivent au connect() du pilote."""
-
+class TestSQLiteVariants(unittest.TestCase):
     def setUp(self):
         close_db()
         self.addCleanup(close_db)
 
-    @staticmethod
-    def driver_connection(db):
-        with db.engine.connect() as conn:
-            return conn.connection.dbapi_connection
+    def test_memory_database_uses_a_single_shared_connection(self):
+        for database in (None, ":memory:"):
+            db = DBPool(database, pool_size=5)
+            self.assertEqual(db.pool_size, 1)
+            self.assertIsNone(db.recycle)
+            db.check()
+            execute("CREATE TABLE t (x INTEGER)")
+            execute("INSERT INTO t (x) VALUES (1)")
+            result = []
+            thread = threading.Thread(target=lambda: result.append(fetch_all("SELECT x FROM t")))
+            thread.start()
+            thread.join()
+            self.assertEqual(result, [[{"x": 1}]])
+            close_db()
+
+    def test_shared_cache_memory_uri(self):
+        db = init_db("file:pratical_tests?mode=memory&cache=shared", pool_size=3)
+        self.assertEqual(db.pool_size, 3)
+        execute("CREATE TABLE t (x INTEGER)")
+        execute("INSERT INTO t (x) VALUES (1)")
+        self.assertEqual(fetch_all("SELECT x FROM t"), [{"x": 1}])
 
     def test_kwargs_reach_the_driver(self):
         tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(tmpdir.cleanup)
-        url = f"sqlite:///{os.path.join(tmpdir.name, 'test.db')}"
-        db = init_db(url, pool_size=2, timeout=5, factory=CustomConnection)
-        self.assertIsInstance(self.driver_connection(db), CustomConnection)
+        db = init_db(os.path.join(tmpdir.name, "test.db"), factory=CustomConnection)
+        with db.connection() as conn:
+            self.assertIsInstance(conn, CustomConnection)
 
-    def test_kwargs_with_dbpool_directly(self):
-        db = DBPool("sqlite://", factory=CustomConnection)
-        self.assertIsInstance(self.driver_connection(db), CustomConnection)
+    def test_sqlite_defaults_for_threads_and_uri(self):
+        db = init_db(factory=CustomConnection)
+        self.assertFalse(db._connect_kwargs["check_same_thread"])
+        self.assertFalse(db._connect_kwargs["uri"])
 
-    def test_memory_sqlite_keeps_check_same_thread(self):
-        db = init_db("sqlite://", factory=CustomConnection)
-        self.assertIsInstance(self.driver_connection(db), CustomConnection)
-        execute("CREATE TABLE t (x INTEGER)")
-        errors = []
+    def test_on_connect_is_called_for_each_connection(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        seen = []
 
-        def other_thread():
-            try:
-                fetch_all("SELECT x FROM t")
-            except Exception as err:   # ProgrammingError si check_same_thread etait perdu
-                errors.append(err)
+        def on_connect(conn):
+            conn.execute("PRAGMA foreign_keys=ON")
+            seen.append(conn)
 
-        thread = threading.Thread(target=other_thread)
-        thread.start()
-        thread.join()
-        self.assertEqual(errors, [])
+        db = init_db(os.path.join(tmpdir.name, "test.db"), pool_size=3, on_connect=on_connect)
+        self.assertEqual(len(seen), 3)
+        with db.connection() as conn:
+            self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
 
-    def test_without_kwargs(self):
-        db = init_db("sqlite://")
-        self.assertNotIsInstance(self.driver_connection(db), CustomConnection)
+    def test_on_connect_error_closes_the_connection(self):
+        def on_connect(conn):
+            raise ValueError("bad setup")
+
+        with self.assertRaises(ValueError):
+            init_db(on_connect=on_connect)
+        self.assertIsNone(DBPool.get_instance())
 
 
-@unittest.skipUnless(HAS_SQLALCHEMY, "SQLAlchemy n'est pas installe (pip install pratical[db])")
-class TestEngineArgs(unittest.TestCase):
-    """`engine_args` est transmis a create_engine()."""
+class TestGenericDriver(unittest.TestCase):
+    """Chemin generique, avec un faux pilote DB-API (pymysql, psycopg... en vrai)."""
 
     def setUp(self):
         close_db()
         self.addCleanup(close_db)
-        tmpdir = tempfile.TemporaryDirectory()
-        self.addCleanup(tmpdir.cleanup)
-        self.url = f"sqlite:///{os.path.join(tmpdir.name, 'test.db')}"
+        self.driver = fake_driver()
 
-    def test_engine_args_reach_create_engine(self):
-        db = init_db(self.url, engine_args={"execution_options": {"app": "test"}})
-        self.assertEqual(db.engine.get_execution_options()["app"], "test")
+    def test_module_driver_receives_the_arguments(self):
+        db = init_db(driver=self.driver, pool_size=3, host="db", user="app", charset="utf8mb4")
+        self.assertEqual(len(self.driver.created), 3)
+        conn = self.driver.created[0]
+        self.assertEqual(conn.args, ())
+        self.assertEqual(conn.kwargs, {"host": "db", "user": "app", "charset": "utf8mb4"})
+        self.assertEqual(db.paramstyle, "pyformat")
 
-    def test_engine_args_override_the_defaults(self):
-        db = init_db(self.url, engine_args={"pool_recycle": 60})
-        self.assertEqual(db.engine.pool._recycle, 60)
-        self.assertEqual(init_db(self.url).engine.pool._recycle, 60)   # singleton : meme pool
-        close_db()
-        self.assertEqual(init_db(self.url).engine.pool._recycle, 3600)  # valeur par defaut
+    def test_database_is_the_first_positional_argument(self):
+        init_db("dbname=app user=app", driver=self.driver)
+        self.assertEqual(self.driver.created[0].args, ("dbname=app user=app",))
 
-    def test_pool_size_and_timeout_are_kept(self):
-        db = DBPool(self.url, pool_size=3, timeout=7, engine_args={"execution_options": {"app": "test"}})
-        self.assertEqual(db.engine.pool.size(), 3)
-        self.assertEqual(db.engine.pool._timeout, 7)
+    def test_database_keyword_is_passed_to_the_driver(self):
+        init_db(driver=self.driver, database="app")   # pymysql.connect(database=...)
+        self.assertEqual(self.driver.created[0].kwargs, {"database": "app"})
 
-    def test_argument_unknown_to_the_dialect_is_rejected(self):
-        """fast_executemany n'existe que pour SQL Server : SQLAlchemy le refuse pour SQLite."""
-        with self.assertRaises(TypeError):
-            init_db(self.url, engine_args={"fast_executemany": True})
-        self.assertIsNone(DBPool.get_instance())
+    def test_callable_driver(self):
+        db = init_db(driver=lambda **kw: FakeConnection(**kw), pool_size=1, host="h")
+        self.assertIsNone(db.paramstyle)
+        with db.connection() as conn:
+            self.assertEqual(conn.kwargs, {"host": "h"})
 
-    def test_connect_args_of_engine_args_are_merged_with_kwargs(self):
-        class OtherConnection(sqlite3.Connection):
+    def test_commit_and_rollback(self):
+        db = init_db(driver=self.driver, pool_size=1)
+        with db.connection() as conn:
+            pass
+        self.assertEqual((conn.commits, conn.rollbacks), (1, 0))
+        with self.assertRaises(KeyError):
+            with db.connection():
+                raise KeyError("x")
+        self.assertEqual((conn.commits, conn.rollbacks), (1, 1))
+        self.assertFalse(conn.closed)
+
+    def test_lost_connection_is_replaced(self):
+        db = init_db(driver=self.driver, pool_size=1, recycle=None)
+        with self.assertRaises(KeyError):
+            with db.connection() as conn:
+                conn.broken = True
+                raise KeyError("x")
+        self.assertTrue(conn.closed)
+        with db.connection() as new:
+            pass
+        self.assertIsNot(new, conn)
+        self.assertEqual(len(self.driver.created), 2)
+
+    def test_failed_reconnection_keeps_the_slot(self):
+        db = init_db(driver=self.driver, pool_size=1, recycle=0)
+        time.sleep(0.01)
+        with mock.patch.object(self.driver, "connect", side_effect=OSError("down")):
+            with self.assertRaises(OSError):
+                with db.connection():
+                    pass
+        with db.connection():   # le serveur est revenu : une nouvelle connexion est ouverte
             pass
 
-        db = init_db(self.url, engine_args={"connect_args": {"factory": OtherConnection}})
-        self.assertIsInstance(TestConnectArgs.driver_connection(db), OtherConnection)
-        close_db()
-        db = init_db(self.url, engine_args={"connect_args": {"factory": OtherConnection}},
-                     factory=CustomConnection)   # kwargs l'emporte
-        self.assertIsInstance(TestConnectArgs.driver_connection(db), CustomConnection)
+    def test_init_failure_closes_the_opened_connections(self):
+        calls = []
 
-    def test_memory_sqlite_with_engine_args(self):
-        engine_args = {"execution_options": {"app": "test"}, "connect_args": {"factory": CustomConnection}}
-        db = init_db("sqlite://", engine_args=engine_args)
-        self.assertEqual(db.engine.get_execution_options()["app"], "test")
-        self.assertIsInstance(TestConnectArgs.driver_connection(db), CustomConnection)
-        self.assertIn("connect_args", engine_args)   # le dict de l'appelant n'est pas modifie
-        execute("CREATE TABLE t (x INTEGER)")
-        result = []
-        thread = threading.Thread(target=lambda: result.append(fetch_all("SELECT x FROM t")))
-        thread.start()
-        thread.join()
-        self.assertEqual(result, [[]])   # check_same_thread=False conserve
+        def connect(**kw):
+            if len(calls) == 2:
+                raise OSError("too many connections")
+            calls.append(FakeConnection())
+            return calls[-1]
 
+        with self.assertRaises(OSError):
+            init_db(driver=connect, pool_size=3)
+        self.assertTrue(all(c.closed for c in calls))
+        self.assertIsNone(DBPool.get_instance())
 
-@unittest.skipUnless(HAS_SQLALCHEMY, "SQLAlchemy n'est pas installe (pip install pratical[db])")
-class TestCheckFailure(unittest.TestCase):
-    def setUp(self):
-        close_db()
+    def test_check_opens_and_closes_a_new_connection(self):
+        db = init_db(driver=self.driver, pool_size=1)
+        db.check()
+        self.assertEqual(len(self.driver.created), 2)
+        self.assertTrue(self.driver.created[-1].closed)
 
-    def tearDown(self):
-        close_db()
-
-    def test_check_fails_on_unreachable_database(self):
-        db = init_db("sqlite:////nonexistent_dir_for_pratical_tests/test.db")
-        with self.assertRaises(Exception):
-            db.check()
+    def test_close_closes_free_and_borrowed_connections(self):
+        db = init_db(driver=self.driver, pool_size=2)
+        with db.connection() as borrowed:
+            db.close()
+            free = [c for c in self.driver.created if c is not borrowed]
+            self.assertTrue(all(c.closed for c in free))
+            self.assertFalse(borrowed.closed)
+        self.assertTrue(borrowed.closed)
+        self.assertIsNone(DBPool.get_instance())
 
 
 if __name__ == "__main__":
