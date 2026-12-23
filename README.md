@@ -12,8 +12,8 @@ Basic building blocks shared by Python projects:
 - **DictAsClass**: a dict whose keys are also attributes, recursively;
 - **decorators**: apply a decorator to a whole class, module or function in one call;
 - **dbpool**: a connection pool shared by the whole program, for SQLite, PostgreSQL, MariaDB/MySQL...;
-- **mcp** (optional): the HTTP layer shared by MCP servers: `/version` and `/health` endpoints, CORS,
-  Bearer token authentication, uvicorn log configuration.
+- **mcp** (optional): the HTTP layer shared by MCP servers: `/version` and `/health` endpoints,
+  token authentication, uvicorn logs.
 
 Requires Python 3.12 or later.
 
@@ -21,11 +21,8 @@ Requires Python 3.12 or later.
 
 ```bash
 pip install pratical            # logs, ConfigParser, Singleton, DictAsClass, decorators, connection pool
-pip install "pratical[mcp]"     # + HTTP layer for MCP servers (MCP SDK v2)
+pip install "pratical[mcp]"     # + HTTP layer for MCP servers
 ```
-
-The connection pool needs nothing for SQLite (`sqlite3`, standard library); for another database,
-install its DB-API driver, e.g. `pymysql` (MariaDB/MySQL) or `psycopg` (PostgreSQL).
 
 ## Logs
 
@@ -66,7 +63,6 @@ logger.security(f"Using API key {mask(api_key)}")   # '****x7Kq2': never a secre
 - `setup_logging(level="METRIC", fmt=..., datefmt=..., rich_output=False)`: one output for every logger
   of the program.
 - `mask(secret)`: hides a secret, keeping only its last characters.
-- The file and line shown in the logs are those of your code, even through the decorators.
 - Do not put `@logging.analyze` on a function that receives secrets: it logs its arguments.
 
 ## Configuration with inheritance
@@ -106,8 +102,6 @@ config.write()                     # written back to config.ini
 
 - Inheritance on several levels: a section can inherit from a section that inherits itself.
 - The closest value wins: the section, then its parents, then `DEFAULT`.
-- Interpolation follows the section that is read: with `url = http://%(host)s:%(port)s` in the parent,
-  a child that redefines `port` gets its own URL.
 - A missing parent section or a loop (`a` from `b`, `b` from `a`) raises `InheritanceError`.
 - `ConfigParser(inherited="extends")` uses another option name than `from`.
 - `write()` without argument writes back to the file read; `write(fp)` writes to any file object.
@@ -158,10 +152,7 @@ Settings.get_instance()             # the instance, or None if not created yet
 Settings.reset_instance()           # forget it: the next Settings(...) creates a new one
 ```
 
-- Thread-safe.
-- Each class has its own instance, subclasses included.
-- A class decorated with `@singleton` stays a normal class: `isinstance()`, subclassing, class methods,
-  `abc.ABC`... keep working.
+Each class has its own instance, subclasses included.
 
 ## DictAsClass
 
@@ -205,8 +196,8 @@ decorate_module_functions("my_module", logging.metric, exclude=("main",))   # th
 decorate_module_classes("my_module", logging.metric)                         # the methods of its classes
 ```
 
-Only the code that calls the object through its module or class sees the decorated version: a name already
-imported with `from x import f` keeps the original.
+Call the decorated function through its module (`my_module.f()`): a name imported earlier with
+`from my_module import f` keeps the original version.
 
 ## Connection pool
 
@@ -338,10 +329,8 @@ uvicorn.run(app, host=MCP_HOST, port=MCP_PORT,
 - the MCP endpoint on `/mcp`;
 - `GET /version`: `{"name", "version", "env", "log"}`;
 - `GET /health`: `{"status": "ok"}`, for the Docker `HEALTHCHECK`;
-- CORS open to every origin;
-- when `token` is given, Bearer token authentication: a request without `Authorization: Bearer <token>`
-  gets a `401`, except on `/version`, `/health` and `/favicon.ico`. Every attempt is logged, without the
-  token in clear.
+- when `token` is given, every request must send `Authorization: Bearer <token>`, except `/version`
+  and `/health`.
 
 The authentication can also be added to any Starlette application:
 
@@ -351,7 +340,7 @@ from pratical.mcp import TokenAuthMiddleware
 app.add_middleware(TokenAuthMiddleware, token=TOKEN, public_paths=("/version", "/health"))
 ```
 
-`uvicorn_log_config()` sends the uvicorn logs to the output set by `setup_logging()`.
+`uvicorn_log_config()` shows the uvicorn logs with the same format as the rest of the program.
 
 ## Development
 
@@ -360,9 +349,6 @@ python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt   # the library in editable mode, every extra, test and build tools
 .venv/bin/python -m unittest                # run the tests
 ```
-
-The tests use only `unittest`; the tests of `mcp` are skipped when its extra is not installed.
-`dbpool` is tested with SQLite and a fake DB-API driver, no database server is needed.
 
 ## License
 
