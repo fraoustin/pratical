@@ -161,7 +161,8 @@ class TestSingletonDecorator(unittest.TestCase):
         @singleton
         class Plugin(abc.ABC):
             @abc.abstractmethod
-            def run(self): ...
+            def run(self):
+                ...
 
         with self.assertRaises(TypeError):   # toujours abstraite
             Plugin()

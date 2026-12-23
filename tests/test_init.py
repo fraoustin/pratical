@@ -3,7 +3,6 @@ Tests unitaires pour pratical/__init__.py
 """
 import sys
 import types
-import inspect
 import unittest
 
 from pratical import (

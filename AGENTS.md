@@ -13,8 +13,9 @@ Toute modification suit les règles ci-dessous.
   |---|---|---|
   | `mcp` | `mcp>=2,<3` (SDK MCP, apporte Starlette et uvicorn) | `pratical/mcp.py` |
   | `test` | `mcp` + `httpx` | tests |
-  | `dev` | `test` + `build`, `twine` | publication |
+  | `dev` | `test` + `build`, `twine`, `flake8` | publication, qualité |
 - Tests : `unittest` uniquement (pas de pytest obligatoire).
+- Qualité : `flake8` (extra `dev`, installé par `requirements.txt`), configuré par `.flake8`.
 
 ## Structure
 
@@ -30,6 +31,7 @@ pratical/                    # racine du dépôt
 │   └── test_<module>.py     # un fichier de tests par module de pratical/
 ├── pyproject.toml
 ├── requirements.txt         # environnement de dev : -e .[mcp,dev]
+├── .flake8                  # configuration de flake8
 ├── README.md                # documentation en anglais (affichée sur PyPI)
 ├── README.fr.md             # documentation en français, même contenu
 ├── LICENSE                  # MIT
@@ -59,6 +61,15 @@ pratical/                    # racine du dépôt
 - Jamais de `print()`.
 - Code, docstrings et messages de log en anglais ; docstring de module et de chaque fonction publique ;
   annotations de type ; imports stdlib / tiers / locaux séparés par une ligne vide.
+- **flake8** : `pratical/` et `tests/` respectent les règles de `flake8`, avec la configuration du fichier
+  `.flake8` (`ignore = E501,E226,E128,E266` ; E266 autorise les bandeaux `################`). Lancer
+  `.venv/bin/flake8 pratical tests` : il ne doit rien remonter.
+  - Deux lignes vides avant chaque fonction ou classe de premier niveau, **bandeau compris**.
+  - Pas d'import ni de variable inutilisés (F401, F841), pas de `import *`, pas de `except:` nu (E722),
+    une seule instruction par ligne (E701, E704 : pas de `def f(): ...` sur une ligne).
+  - `# noqa` uniquement avec le code précis et une raison (ex. les imports réexportés de `__init__.py`).
+    Jamais de `# noqa` sans code, jamais pour masquer une vraie erreur.
+  - Ne pas modifier `.flake8` pour faire taire une erreur : corriger le code.
 
 ## Tests
 
@@ -84,6 +95,7 @@ pratical/                    # racine du dépôt
 ## Vérifications avant de terminer
 
 - [ ] `.venv/bin/python -m unittest` passe, sans test ignoré dans l'environnement de dev.
+- [ ] `.venv/bin/flake8 pratical tests` ne remonte rien.
 - [ ] `python -c "import pratical"` fonctionne dans un environnement avec seulement `rich` installé.
 - [ ] `rm -rf dist && .venv/bin/python -m build && .venv/bin/twine check dist/*` passe sans avertissement.
 - [ ] Chaque nouvelle fonction publique a des tests et figure dans les deux README.

@@ -38,6 +38,7 @@ dev = [
     "pratical[test]",
     "build>=1.2",
     "twine>=6",
+    "flake8>=7",
 ]
 
 [project.urls]

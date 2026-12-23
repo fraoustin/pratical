@@ -346,8 +346,9 @@ app.add_middleware(TokenAuthMiddleware, token=TOKEN, public_paths=("/version", "
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/pip install -r requirements.txt   # la librairie en mode éditable, tous les extras, outils de test et de build
+.venv/bin/pip install -r requirements.txt   # la librairie en mode éditable, tous les extras, outils de test, de build et de qualité
 .venv/bin/python -m unittest                # lancer les tests
+.venv/bin/flake8 pratical tests             # vérifier le code (configuration dans .flake8)
 ```
 
 ## Licence
