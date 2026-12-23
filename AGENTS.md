@@ -62,7 +62,8 @@ pratical/                    # racine du dépôt
 - Code, docstrings et messages de log en anglais ; docstring de module et de chaque fonction publique ;
   annotations de type ; imports stdlib / tiers / locaux séparés par une ligne vide.
 - **flake8** : `pratical/` et `tests/` respectent les règles de `flake8`, avec la configuration du fichier
-  `.flake8` (`ignore = E501,E226,E128,E266` ; E266 autorise les bandeaux `################`). Lancer
+  `.flake8` (`ignore = E501,E226,E128,E266` ; E266 autorise les bandeaux `################` ;
+  `exclude` écarte `.venv`, `build`, `dist`…). Lancer
   `.venv/bin/flake8 pratical tests` : il ne doit rien remonter.
   - Deux lignes vides avant chaque fonction ou classe de premier niveau, **bandeau compris**.
   - Pas d'import ni de variable inutilisés (F401, F841), pas de `import *`, pas de `except:` nu (E722),
