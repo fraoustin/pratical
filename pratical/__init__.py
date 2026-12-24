@@ -23,7 +23,7 @@ from .config import ConfigParser, InheritanceError, cast_value  # noqa: F401
 from .singletons import Singleton, singleton  # noqa: F401
 from .dbpool import DBPool, close_db, get_db, init_db  # noqa: F401
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "__version__",

@@ -241,11 +241,25 @@ db = init_db(driver=pymysql, host="db.example.com", port=3306, database="app",
 ```
 
 - `init_db()` une fois, puis `get_db()` partout dans le programme ; il échoue tout de suite si la base est
-  injoignable.
+  injoignable (sauf avec `lazy=True`).
 - Les arguments de connexion (`host`, `user`, `password`, `ssl`…) sont ceux du pilote de la base.
 - `pool_size` (5) : nombre de connexions ; `timeout` (30 s) : attente maximale d'une connexion libre.
+- `recycle` (3600 s) : âge au-delà duquel une connexion est remplacée, avant que le serveur ne la coupe ;
+  `None` pour la garder.
 - `on_connect` : une fonction appelée avec chaque nouvelle connexion, par exemple pour régler la session.
+- `lazy` (False) : ouvrir chaque connexion à sa première utilisation plutôt que tout de suite, pour que le
+  programme démarre même si la base est arrêtée ; les erreurs sont alors levées par `connection()`.
+- `ping` (None) : requête SQL exécutée sur une connexion avant de la prêter, par exemple `"SELECT 1"`
+  (`"SELECT 1 FROM DUAL"` pour Oracle < 23) ; une connexion coupée par le serveur est remplacée par une
+  nouvelle au lieu d'échouer.
+- `sqlite_wal` (True) : avec SQLite, passer la base en journal WAL, réglage enregistré dans le fichier de la
+  base ; `False` pour laisser telle quelle une base qui ne vous appartient pas.
 - `db.check()` : vérifie que la base est joignable.
+
+```python
+db = init_db(driver=pymysql, host="db.example.com", database="app", user="app", password=DB_PASSWORD,
+             lazy=True, ping="SELECT 1")   # démarre même si MariaDB est arrêtée, résiste à ses redémarrages
+```
 
 ### Exemple d'usage : fonctions de requête
 

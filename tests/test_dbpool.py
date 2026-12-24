@@ -61,6 +61,24 @@ def execute(sql: str, params: dict | tuple | list = ()) -> int:
             cursor.close()
 
 
+class FakeCursor:
+    """Curseur DB-API minimal : execute() echoue si la connexion est morte (`dead`)."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def execute(self, sql, params=None):
+        if self.conn.dead:
+            raise OSError("server has gone away")
+        self.conn.executed.append(sql)
+
+    def fetchall(self):
+        return [(1,)]
+
+    def close(self):
+        pass
+
+
 class FakeConnection:
     """Connexion DB-API minimale qui enregistre les appels."""
 
@@ -71,6 +89,11 @@ class FakeConnection:
         self.rollbacks = 0
         self.closed = False
         self.broken = False
+        self.dead = False
+        self.executed = []
+
+    def cursor(self):
+        return FakeCursor(self)
 
     def commit(self):
         self.commits += 1
@@ -467,6 +490,139 @@ class TestGenericDriver(unittest.TestCase):
             self.assertFalse(borrowed.closed)
         self.assertTrue(borrowed.closed)
         self.assertIsNone(DBPool.get_instance())
+
+
+class TestLazy(unittest.TestCase):
+    """Option lazy : aucune connexion a la creation du pool, chacune a sa premiere utilisation."""
+
+    def setUp(self):
+        close_db()
+        self.addCleanup(close_db)
+        self.driver = fake_driver()
+
+    def test_no_connection_is_opened_at_init(self):
+        db = init_db(driver=self.driver, pool_size=3, lazy=True)
+        self.assertEqual(self.driver.created, [])
+        self.assertEqual(db._pool.qsize(), 3)
+
+    def test_connections_are_opened_on_first_use(self):
+        db = init_db(driver=self.driver, pool_size=2, lazy=True)
+        with db.connection() as first:
+            with db.connection() as second:
+                self.assertIsNot(first, second)
+        self.assertEqual(len(self.driver.created), 2)
+        with db.connection() as again:   # deja ouverte : reutilisee
+            pass
+        self.assertIn(again, (first, second))
+        self.assertEqual(len(self.driver.created), 2)
+
+    def test_pool_is_created_while_the_database_is_down(self):
+        with mock.patch.object(self.driver, "connect", side_effect=OSError("down")):
+            db = init_db(driver=self.driver, pool_size=1, lazy=True)
+            with self.assertRaises(OSError):
+                with db.connection():
+                    pass
+        with db.connection():   # le serveur est revenu : l'emplacement n'a pas ete perdu
+            pass
+        self.assertEqual(len(self.driver.created), 1)
+
+    def test_lazy_sqlite_file(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        path = os.path.join(tmpdir.name, "lazy.db")
+        init_db(path, pool_size=2, lazy=True)
+        self.assertFalse(os.path.exists(path))   # aucune connexion : le fichier n'est pas encore cree
+        execute("CREATE TABLE t (x INTEGER)")
+        self.assertTrue(os.path.exists(path))
+
+    def test_lazy_memory_database(self):
+        db = init_db(":memory:", lazy=True)
+        self.assertEqual(db.pool_size, 1)
+        execute("CREATE TABLE t (x INTEGER)")
+        execute("INSERT INTO t (x) VALUES (1)")
+        self.assertEqual(fetch_all("SELECT x FROM t"), [{"x": 1}])
+
+
+class TestPing(unittest.TestCase):
+    """Option ping : la connexion est testee avant d'etre pretee, et remplacee si elle est morte."""
+
+    def setUp(self):
+        close_db()
+        self.addCleanup(close_db)
+        self.driver = fake_driver()
+
+    def test_without_ping_nothing_is_run(self):
+        db = init_db(driver=self.driver, pool_size=1)
+        with db.connection() as conn:
+            pass
+        self.assertEqual(conn.executed, [])
+        self.assertIsNone(db.ping)
+
+    def test_living_connection_is_kept(self):
+        db = init_db(driver=self.driver, pool_size=1, ping="SELECT 1")
+        with db.connection() as first:
+            pass
+        with db.connection() as second:
+            pass
+        self.assertIs(first, second)
+        self.assertEqual(first.executed, ["SELECT 1", "SELECT 1"])
+        self.assertEqual(first.rollbacks, 2)   # le travail de l'appelant commence dans une transaction neuve
+
+    def test_dead_connection_is_replaced(self):
+        db = init_db(driver=self.driver, pool_size=1, ping="SELECT 1")
+        self.driver.created[0].dead = True
+        with db.connection() as conn:
+            pass
+        self.assertIsNot(conn, self.driver.created[0])
+        self.assertTrue(self.driver.created[0].closed)
+        self.assertEqual(len(self.driver.created), 2)
+
+    def test_dead_connection_and_server_down(self):
+        db = init_db(driver=self.driver, pool_size=1, ping="SELECT 1")
+        self.driver.created[0].dead = True
+        with mock.patch.object(self.driver, "connect", side_effect=OSError("down")):
+            with self.assertRaises(OSError):
+                with db.connection():
+                    pass
+        with db.connection():   # le serveur est revenu : l'emplacement n'a pas ete perdu
+            pass
+
+    def test_ping_with_sqlite(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        init_db(os.path.join(tmpdir.name, "ping.db"), pool_size=1, ping="SELECT 1")
+        execute("CREATE TABLE t (x INTEGER)")
+        execute("INSERT INTO t (x) VALUES (1)")
+        self.assertEqual(fetch_all("SELECT x FROM t"), [{"x": 1}])
+
+
+class TestSQLiteWal(unittest.TestCase):
+    """Option sqlite_wal : le mode WAL est enregistre dans le fichier de la base."""
+
+    def setUp(self):
+        close_db()
+        self.addCleanup(close_db)
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.path = os.path.join(self.tmpdir.name, "wal.db")
+
+    def journal_mode(self):
+        conn = sqlite3.connect(self.path)
+        try:
+            return conn.execute("PRAGMA journal_mode").fetchone()[0]
+        finally:
+            conn.close()
+
+    def test_wal_by_default(self):
+        init_db(self.path)
+        close_db()
+        self.assertEqual(self.journal_mode(), "wal")
+
+    def test_database_left_as_it_is(self):
+        init_db(self.path, sqlite_wal=False)
+        execute("CREATE TABLE t (x INTEGER)")
+        close_db()
+        self.assertEqual(self.journal_mode(), "delete")
 
 
 if __name__ == "__main__":

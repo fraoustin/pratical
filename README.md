@@ -241,11 +241,23 @@ db = init_db(driver=pymysql, host="db.example.com", port=3306, database="app",
 ```
 
 - `init_db()` once, then `get_db()` anywhere in the program; it fails at once if the database cannot be
-  reached.
+  reached (unless `lazy=True`).
 - The connection arguments (`host`, `user`, `password`, `ssl`...) are those of the database driver.
 - `pool_size` (5): number of connections; `timeout` (30 s): how long to wait for a free connection.
+- `recycle` (3600 s): age after which a connection is replaced, before the server drops it; `None` to keep it.
 - `on_connect`: a function called with each new connection, e.g. to set session options.
+- `lazy` (False): open each connection on its first use instead of at once, so that the program can start
+  while the database is down; the errors are then raised by `connection()`.
+- `ping` (None): SQL statement run on a connection before lending it, e.g. `"SELECT 1"` (`"SELECT 1 FROM DUAL"`
+  for Oracle < 23); a connection dropped by the server is replaced by a new one instead of failing.
+- `sqlite_wal` (True): with SQLite, switch the database to WAL journal mode, which is stored in the database
+  file; `False` to leave a database you do not own as it is.
 - `db.check()`: checks that the database can be reached.
+
+```python
+db = init_db(driver=pymysql, host="db.example.com", database="app", user="app", password=DB_PASSWORD,
+             lazy=True, ping="SELECT 1")   # starts even if MariaDB is down, survives its restarts
+```
 
 ### Usage example: query functions
 

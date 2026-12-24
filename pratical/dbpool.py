@@ -35,7 +35,8 @@ class DBPool(Singleton):
     def __init__(self, database: str | None = None, /, *, pool_size: int = 5, timeout: float = 30,
                  driver: ModuleType | Callable[..., Connection] = sqlite3,
                  on_connect: Callable[[Connection], None] | None = None,
-                 recycle: float | None = 3600, **kwargs: Any) -> None:
+                 recycle: float | None = 3600, lazy: bool = False, ping: str | None = None,
+                 sqlite_wal: bool = True, **kwargs: Any) -> None:
         """Open the `pool_size` connections at once: fails immediately if the database cannot be reached.
 
         - `database`: first positional argument of the connect() function of the driver (SQLite path or
@@ -45,10 +46,16 @@ class DBPool(Singleton):
         - `on_connect`: called with each new connection (PRAGMA, SET NAMES, session settings...);
         - `recycle`: seconds after which a connection is replaced, before the server drops it (MariaDB
           wait_timeout...); None to keep the connections forever;
+        - `lazy`: open no connection here, each one on its first use: the pool can be created while the
+          database is down (the errors are then raised by connection());
+        - `ping`: SQL statement run on a connection before lending it, e.g. 'SELECT 1' ('SELECT 1 FROM DUAL'
+          for Oracle < 23); a connection that fails it (dropped by the server) is replaced by a new one;
+        - `sqlite_wal`: with sqlite3, switch the database to WAL journal mode (stored in the database file)
+          with synchronous=NORMAL; False to leave the database as it is;
         - `kwargs`: keyword arguments of the connect() function of the driver (host, user, charset, ssl...).
 
         With sqlite3, the connections are shared between threads (`check_same_thread=False`), 'file:' URIs
-        are accepted, WAL journal mode is enabled, and a private in-memory database (':memory:', the
+        are accepted, WAL journal mode is enabled (see `sqlite_wal`), and a private in-memory database (':memory:', the
         default) uses a single connection, since each connection would otherwise see its own database.
         """
         if pool_size < 1:
@@ -57,7 +64,9 @@ class DBPool(Singleton):
         self.timeout = timeout
         self.recycle = recycle
         self.on_connect = on_connect
+        self.ping = ping
         self._sqlite = driver is sqlite3
+        self._sqlite_wal = sqlite_wal
         args: tuple = () if database is None else (database,)
         if self._sqlite:
             if database is None:
@@ -76,7 +85,8 @@ class DBPool(Singleton):
         self._id_locks_guard = threading.Lock()
         try:
             for _ in range(pool_size):
-                self._pool.put(self._new_entry())
+                # lazy: an expired placeholder, replaced by a real connection on the first acquire
+                self._pool.put((_LostConnection(), float("-inf")) if lazy else self._new_entry())
         except BaseException:
             self._close_all()
             raise
@@ -91,7 +101,7 @@ class DBPool(Singleton):
         connect = getattr(self.driver, "connect", self.driver)   # DB-API module, or the connect function itself
         conn = connect(*self._connect_args, **self._connect_kwargs)
         try:
-            if self._sqlite and not _is_memory_sqlite(self._connect_args[0]):
+            if self._sqlite and self._sqlite_wal and not _is_memory_sqlite(self._connect_args[0]):
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
             if self.on_connect is not None:
@@ -115,7 +125,7 @@ class DBPool(Singleton):
             pass
 
     def _acquire(self) -> tuple[Connection, float]:
-        """Take a connection from the pool, renewed if older than `recycle`."""
+        """Take a connection from the pool, renewed if older than `recycle`, lost, or if it fails the `ping`."""
         if self._closed:
             raise RuntimeError("Database pool is closed.")
         try:
@@ -124,14 +134,34 @@ class DBPool(Singleton):
             raise TimeoutError(f"No free database connection after {self.timeout} s "
                                f"(pool_size={self.pool_size}).") from None
         expired = self.recycle is not None and time.monotonic() - created > self.recycle
-        if expired or isinstance(conn, _LostConnection):
+        if expired or isinstance(conn, _LostConnection) or not self._is_alive(conn):
             self._close_quietly(conn)
-            try:
-                return self._new_entry()
-            except BaseException:
-                self._replace_later()
-                raise
+            return self._renew()
         return conn, created
+
+    def _renew(self) -> tuple[Connection, float]:
+        """Open a new connection for a slot of the pool; if it fails, give the slot back before raising."""
+        try:
+            return self._new_entry()
+        except BaseException:
+            self._replace_later()
+            raise
+
+    def _is_alive(self, conn: Connection) -> bool:
+        """Run the `ping` statement on the connection (always True without `ping`), then roll back."""
+        if self.ping is None:
+            return True
+        try:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(self.ping)
+                cursor.fetchall()
+            finally:
+                cursor.close()
+            conn.rollback()   # the work of the caller starts in a new transaction
+            return True
+        except Exception:
+            return False
 
     def _replace_later(self) -> None:
         """Give the slot of a lost connection back, as an expired entry renewed at the next acquire."""
@@ -221,10 +251,12 @@ class _LostConnection:
 def init_db(database: str | None = None, /, *, pool_size: int = 5, timeout: float = 30,
             driver: ModuleType | Callable[..., Connection] = sqlite3,
             on_connect: Callable[[Connection], None] | None = None,
-            recycle: float | None = 3600, **kwargs: Any) -> DBPool:
+            recycle: float | None = 3600, lazy: bool = False, ping: str | None = None,
+            sqlite_wal: bool = True, **kwargs: Any) -> DBPool:
     """Create the pool once, at startup; the arguments are those of DBPool."""
     return DBPool(database, pool_size=pool_size, timeout=timeout, driver=driver,
-                  on_connect=on_connect, recycle=recycle, **kwargs)
+                  on_connect=on_connect, recycle=recycle, lazy=lazy, ping=ping,
+                  sqlite_wal=sqlite_wal, **kwargs)
 
 
 def get_db() -> DBPool:
