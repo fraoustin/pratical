@@ -11,7 +11,7 @@ Briques de base partagées par les projets Python :
 - **singletons** : une classe de base `Singleton` et un décorateur `@singleton` : une seule instance par classe ;
 - **DictAsClass** : un dict dont les clés sont aussi des attributs, récursivement ;
 - **décorateurs** : appliquer un décorateur à toute une classe, un module ou une fonction en un appel ;
-- **dbpool** : un pool de connexions partagé par tout le programme, pour SQLite, PostgreSQL, MariaDB/MySQL… ;
+- **dbpool** : un pool de connexions partagé par tout le programme, pour SQLite, PostgreSQL, MariaDB/MySQL…, créé à partir des arguments du pilote ou d'une URL ;
 - **mcp** (optionnel) : la couche HTTP commune aux serveurs MCP : endpoints `/version` et `/health`,
   authentification par jeton, logs d'uvicorn.
 
@@ -260,6 +260,42 @@ db = init_db(driver=pymysql, host="db.example.com", port=3306, database="app",
 db = init_db(driver=pymysql, host="db.example.com", database="app", user="app", password=DB_PASSWORD,
              lazy=True, ping="SELECT 1")   # démarre même si MariaDB est arrêtée, résiste à ses redémarrages
 ```
+
+### À partir d'une URL
+
+Le même pool, créé à partir d'une URL au format SQLAlchemy, par exemple lue dans une variable d'environnement
+`DB_URL`. Seul le pilote de la base doit être installé : s'il manque, une `ImportError` indique le paquet à
+installer.
+
+```python
+import logging
+
+from pratical import get_db, init_db_url, mask_url, server_version
+
+db = init_db_url(DB_URL, pool_size=10, lazy=True)    # une fois, au démarrage
+logging.info(f"Database {mask_url(DB_URL)}: {server_version()}")   # 'MariaDB 11.8', mot de passe masqué
+```
+
+| Base | URL | Pilote |
+|---|---|---|
+| MariaDB / MySQL | `mysql://user:pwd@host:3306/db?charset=utf8mb4` (aussi `mariadb://`, `mysql+pymysql://`) | `pymysql` |
+| PostgreSQL | `postgresql://user:pwd@host:5432/db?sslmode=require` (aussi `postgres://`, `postgresql+psycopg://`) | `psycopg[binary]` |
+| Oracle | `oracle://user:pwd@host:1521/?service_name=XE` (aussi `oracle+oracledb://`) | `oracledb` |
+| SQL Server | `mssql://user:pwd@host:1433/db?driver=ODBC+Driver+18+for+SQL+Server` (aussi `mssql+pyodbc://`) | `pyodbc` |
+| SQLite | `sqlite:///relatif.db`, `sqlite:////absolu.db`, `sqlite://` (en mémoire) | aucun |
+
+- Les options après `?` sont transmises au pilote ; les caractères spéciaux de l'utilisateur et du mot de passe
+  sont encodés pour une URL (`@` → `%40`, `:` → `%3A`, `/` → `%2F`).
+- `init_db_url(url, **options)` : les options sont celles d'`init_db()`. `ping` vaut par défaut la requête de la
+  base (`SELECT 1`, `SELECT 1 FROM DUAL` pour Oracle, aucune pour SQLite) ; `False` le désactive. Les autres
+  arguments du pilote, qui ne s'écrivent pas dans une URL (un contexte `ssl`…), sont passés en mots-clés et
+  remplacent ceux de l'URL.
+- `get_db().backend` : la base du pool (`backend.key` vaut `"mysql"`, `"postgresql"`, `"oracle"`, `"mssql"` ou
+  `"sqlite"` ; `backend.name` son nom lisible), `None` pour un pool créé par `init_db()`.
+- `server_version(conn=None)` : nom et version du serveur, lus sur `conn` ou sur une connexion du pool.
+- `mask_url(url)` : l'URL avec son mot de passe remplacé par `***`, pour l'écrire dans un log.
+- `parse_db_url(url)` : la base et les arguments du pilote, sans se connecter. Ses erreurs (`ValueError`) et
+  son `repr()` ne contiennent jamais le mot de passe.
 
 ### Exemple d'usage : fonctions de requête
 

@@ -32,6 +32,9 @@ class DBPool(Singleton):
     close() closes the connections and allows a new pool to be created.
     """
 
+    # the database engine (pratical.dburl.Backend), set by init_db_url(); None for a pool created by init_db()
+    backend: Any = None
+
     def __init__(self, database: str | None = None, /, *, pool_size: int = 5, timeout: float = 30,
                  driver: ModuleType | Callable[..., Connection] = sqlite3,
                  on_connect: Callable[[Connection], None] | None = None,

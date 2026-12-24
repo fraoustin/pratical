@@ -11,7 +11,7 @@ Basic building blocks shared by Python projects:
 - **singletons**: a `Singleton` base class and a `@singleton` decorator: a single instance per class;
 - **DictAsClass**: a dict whose keys are also attributes, recursively;
 - **decorators**: apply a decorator to a whole class, module or function in one call;
-- **dbpool**: a connection pool shared by the whole program, for SQLite, PostgreSQL, MariaDB/MySQL...;
+- **dbpool**: a connection pool shared by the whole program, for SQLite, PostgreSQL, MariaDB/MySQL..., created from the driver arguments or from a URL;
 - **mcp** (optional): the HTTP layer shared by MCP servers: `/version` and `/health` endpoints,
   token authentication, uvicorn logs.
 
@@ -258,6 +258,41 @@ db = init_db(driver=pymysql, host="db.example.com", port=3306, database="app",
 db = init_db(driver=pymysql, host="db.example.com", database="app", user="app", password=DB_PASSWORD,
              lazy=True, ping="SELECT 1")   # starts even if MariaDB is down, survives its restarts
 ```
+
+### From a URL
+
+The same pool, created from a URL in the SQLAlchemy format, e.g. read from a `DB_URL` environment variable.
+Only the driver of the database has to be installed: its absence raises an `ImportError` that gives the
+package to install.
+
+```python
+import logging
+
+from pratical import get_db, init_db_url, mask_url, server_version
+
+db = init_db_url(DB_URL, pool_size=10, lazy=True)    # once, at startup
+logging.info(f"Database {mask_url(DB_URL)}: {server_version()}")   # 'MariaDB 11.8', password hidden
+```
+
+| Database | URL | Driver |
+|---|---|---|
+| MariaDB / MySQL | `mysql://user:pwd@host:3306/db?charset=utf8mb4` (also `mariadb://`, `mysql+pymysql://`) | `pymysql` |
+| PostgreSQL | `postgresql://user:pwd@host:5432/db?sslmode=require` (also `postgres://`, `postgresql+psycopg://`) | `psycopg[binary]` |
+| Oracle | `oracle://user:pwd@host:1521/?service_name=XE` (also `oracle+oracledb://`) | `oracledb` |
+| SQL Server | `mssql://user:pwd@host:1433/db?driver=ODBC+Driver+18+for+SQL+Server` (also `mssql+pyodbc://`) | `pyodbc` |
+| SQLite | `sqlite:///relative.db`, `sqlite:////absolute.db`, `sqlite://` (in memory) | none |
+
+- The options after `?` are passed to the driver; the special characters of the user and password are
+  URL-encoded (`@` → `%40`, `:` → `%3A`, `/` → `%2F`).
+- `init_db_url(url, **options)`: the options are those of `init_db()`. `ping` defaults to the statement of the
+  database (`SELECT 1`, `SELECT 1 FROM DUAL` for Oracle, none for SQLite); `False` disables it. Other driver
+  arguments, which cannot be written in a URL (an `ssl` context...), are given as keywords and override the URL.
+- `get_db().backend`: the database of the pool (`backend.key` is `"mysql"`, `"postgresql"`, `"oracle"`,
+  `"mssql"` or `"sqlite"`; `backend.name` its human-readable name), `None` for a pool created by `init_db()`.
+- `server_version(conn=None)`: name and version of the server, read on `conn` or on a connection of the pool.
+- `mask_url(url)`: the URL with its password replaced by `***`, to write it in a log.
+- `parse_db_url(url)`: the backend and the arguments of the driver, without connecting. Its errors (`ValueError`)
+  and its `repr()` never contain the password.
 
 ### Usage example: query functions
 

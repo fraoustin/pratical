@@ -17,7 +17,7 @@ from pratical import (
 
 class TestVersion(unittest.TestCase):
     def test_version_is_defined(self):
-        self.assertEqual(__version__, "0.4.0")
+        self.assertEqual(__version__, "0.5.0")
 
 
 class TestDictAsClassBasics(unittest.TestCase):

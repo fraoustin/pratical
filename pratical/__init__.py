@@ -9,6 +9,8 @@ pratical: basic building blocks shared by Python projects.
 - decorate_all_methods / decorate_module_functions / decorate_module_classes / add_decorator:
   apply a decorator to a whole class, module or function;
 - dbpool: connection pool for any DB-API 2.0 driver (sqlite3 by default) — DBPool, init_db, get_db, close_db;
+- dburl: the same pool created from a database URL (mysql://, postgresql://, sqlite://...) — init_db_url,
+  parse_db_url, mask_url, server_version;
 - mcp (extra `pratical[mcp]`): HTTP layer of the MCP servers — build_app, TokenAuthMiddleware, uvicorn_log_config.
 """
 import importlib
@@ -22,8 +24,9 @@ from .logs import clean_log, mask, setup_logging  # noqa: F401
 from .config import ConfigParser, InheritanceError, cast_value  # noqa: F401
 from .singletons import Singleton, singleton  # noqa: F401
 from .dbpool import DBPool, close_db, get_db, init_db  # noqa: F401
+from .dburl import DBUrl, Backend, BACKENDS, init_db_url, mask_url, parse_db_url, server_version  # noqa: F401
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "__version__",
@@ -31,6 +34,7 @@ __all__ = [
     "ConfigParser", "InheritanceError", "cast_value",
     "Singleton", "singleton",
     "DBPool", "init_db", "get_db", "close_db",
+    "DBUrl", "Backend", "BACKENDS", "init_db_url", "mask_url", "parse_db_url", "server_version",
     "DictAsClass",
     "decorate_all_methods", "decorate_module_functions", "decorate_module_classes", "add_decorator",
 ]
