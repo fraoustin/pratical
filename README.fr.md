@@ -13,7 +13,7 @@ Briques de base partagées par les projets Python :
 - **décorateurs** : appliquer un décorateur à toute une classe, un module ou une fonction en un appel ;
 - **dbpool** : un pool de connexions partagé par tout le programme, pour SQLite, PostgreSQL, MariaDB/MySQL…, créé à partir des arguments du pilote ou d'une URL ;
 - **mcp** (optionnel) : la couche HTTP commune aux serveurs MCP : endpoints `/version` et `/health`,
-  authentification par jeton, logs d'uvicorn.
+  authentification par jeton, CORS, logs d'uvicorn.
 
 Nécessite Python 3.12 ou plus récent.
 
@@ -380,7 +380,45 @@ uvicorn.run(app, host=MCP_HOST, port=MCP_PORT,
 - `GET /version` : `{"name", "version", "env", "log"}` ;
 - `GET /health` : `{"status": "ok"}`, pour le `HEALTHCHECK` Docker ;
 - si `token` est donné, chaque requête doit envoyer `Authorization: Bearer <token>`, sauf `/version`
-  et `/health`.
+  et `/health` ;
+- le CORS, pour les clients qui tournent dans un navigateur (voir ci-dessous).
+
+### CORS
+
+Le CORS ne concerne que les clients qui appellent le serveur **depuis un navigateur** (MCP Inspector,
+un front web…). Un serveur appelé uniquement par d'autres serveurs (par ex. le backend d'Open WebUI)
+n'en a pas besoin. `build_app()` le règle avec `cors_origins` :
+
+| `cors_origins` | Résultat |
+|---|---|
+| `"*"` (défaut) | toutes les origines sont autorisées |
+| `["https://chat.example.com"]` ou `"https://a.example.com, https://b.example.com"` | uniquement ces origines |
+| `None`, `""` ou `[]` | CORS désactivé : aucun en-tête `Access-Control-*` |
+
+```python
+import os
+
+# MCP_CORS_ORIGINS="" désactive le CORS, "*" autorise toutes les origines, "https://a, https://b" le restreint
+app = build_app(mcp, token=MCP_TOKEN, host=MCP_HOST, cors_origins=os.getenv("MCP_CORS_ORIGINS", "*"))
+```
+
+`parse_origins()` donne les origines normalisées, telles que `build_app()` les utilise : les blancs,
+les éléments vides, les doublons et les `/` finaux sont retirés, et `*` parmi d'autres origines
+signifie toutes les origines.
+
+```python
+from pratical.mcp import parse_origins
+
+parse_origins("https://a.example.com/, https://b.example.com")   # ('https://a.example.com', 'https://b.example.com')
+parse_origins("")                                                # () : CORS désactivé
+```
+
+Les origines autorisées (ou `CORS disabled`) sont loguées au niveau SECURITY à la construction de
+l'application. Avec un jeton, les requêtes préliminaires CORS (`OPTIONS` avec un en-tête
+`Access-Control-Request-Method`) passent sans lui uniquement si le CORS est activé ; toute autre
+requête `OPTIONS` demande le jeton.
+
+### Authentification sur n'importe quelle application Starlette
 
 L'authentification peut aussi s'ajouter à n'importe quelle application Starlette :
 
@@ -389,6 +427,11 @@ from pratical.mcp import TokenAuthMiddleware
 
 app.add_middleware(TokenAuthMiddleware, token=TOKEN, public_paths=("/version", "/health"))
 ```
+
+`allow_preflight=False` impose aussi le jeton aux requêtes préliminaires CORS (pour une application
+sans CORS).
+
+### Logs d'uvicorn
 
 `uvicorn_log_config()` affiche les logs d'uvicorn au même format que le reste du programme.
 

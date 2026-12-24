@@ -22,13 +22,14 @@ if HAS_DEPS:
     from pratical import logs
     from pratical.mcp import (
         PUBLIC_PATHS, TokenAuthMiddleware, build_app, health_endpoint, make_version_endpoint, mask,
-        setup_logging, uvicorn_log_config,
+        parse_origins, setup_logging, uvicorn_log_config,
     )
 
 SKIP_REASON = "Le SDK MCP v2 ou httpx ne sont pas installes (pip install pratical[test])"
 TOKEN = "s3cr3t-token-for-tests"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+PREFLIGHT = {"Origin": "https://example.org", "Access-Control-Request-Method": "POST"}
 
 
 @unittest.skipUnless(HAS_DEPS, SKIP_REASON)
@@ -71,7 +72,19 @@ class TestTokenAuthMiddleware(unittest.TestCase):
         self.assertEqual(self.client.get("/other").status_code, 401)
 
     def test_options_preflight_needs_no_token(self):
-        self.assertEqual(self.client.options("/mcp").status_code, 200)
+        self.assertEqual(self.client.options("/mcp", headers=PREFLIGHT).status_code, 200)
+
+    def test_options_without_preflight_header_needs_token(self):
+        self.assertEqual(self.client.options("/mcp").status_code, 401)
+        self.assertEqual(self.client.options("/mcp", headers={"Origin": "https://example.org"}).status_code, 401)
+        self.assertEqual(self.client.options("/mcp", headers=AUTH).status_code, 200)
+
+    def test_preflight_needs_token_when_not_allowed(self):
+        app = Starlette(routes=[Route("/mcp", lambda request: JSONResponse({}), methods=["OPTIONS"])])
+        app.add_middleware(TokenAuthMiddleware, token=TOKEN, allow_preflight=False)
+        client = TestClient(app)
+        self.assertEqual(client.options("/mcp", headers=PREFLIGHT).status_code, 401)
+        self.assertEqual(client.options("/mcp", headers={**PREFLIGHT, **AUTH}).status_code, 200)
 
     def test_body_is_still_readable_by_the_endpoint(self):
         payload = '{"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_weather"}}'
@@ -189,12 +202,83 @@ class TestBuildApp(unittest.TestCase):
 
     def test_cors_preflight(self):
         with self.client(token=TOKEN) as client:
-            response = client.options("/mcp", headers={"Origin": "https://example.org",
-                                                       "Access-Control-Request-Method": "POST"})
+            response = client.options("/mcp", headers=PREFLIGHT)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["access-control-allow-origin"], "*")
         self.assertIn("mcp-session-id", self.client(token=TOKEN).get(
             "/health", headers={"Origin": "https://example.org"}).headers["access-control-expose-headers"])
+
+    def test_cors_default_allows_every_origin(self):
+        with self.client() as client:
+            response = client.get("/health", headers={"Origin": "https://any.example.com"})
+        self.assertEqual(response.headers["access-control-allow-origin"], "*")
+
+    def test_cors_restricted_to_given_origins(self):
+        with self.client(token=TOKEN, cors_origins=["https://example.org"]) as client:
+            allowed = client.options("/mcp", headers=PREFLIGHT)
+            refused = client.options("/mcp", headers={**PREFLIGHT, "Origin": "https://evil.example.com"})
+            simple = client.get("/health", headers={"Origin": "https://evil.example.com"})
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(allowed.headers["access-control-allow-origin"], "https://example.org")
+        self.assertEqual(refused.status_code, 400)
+        self.assertNotIn("access-control-allow-origin", refused.headers)
+        self.assertNotIn("access-control-allow-origin", simple.headers)
+
+    def test_cors_origins_as_string(self):
+        with self.client(cors_origins="https://a.example.com, https://b.example.com/") as client:
+            response = client.get("/health", headers={"Origin": "https://b.example.com"})
+        self.assertEqual(response.headers["access-control-allow-origin"], "https://b.example.com")
+
+    def test_cors_disabled(self):
+        for value in (None, "", []):
+            with self.subTest(cors_origins=value), self.client(token=TOKEN, cors_origins=value) as client:
+                simple = client.get("/health", headers={"Origin": "https://example.org"})
+                preflight = client.options("/mcp", headers=PREFLIGHT)
+                self.assertNotIn("access-control-allow-origin", simple.headers)
+                # no CORS: the preflight is an ordinary request and needs the token
+                self.assertEqual(preflight.status_code, 401)
+
+    def test_cors_disabled_without_token(self):
+        with self.client(cors_origins=None) as client:
+            response = client.get("/health", headers={"Origin": "https://example.org"})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("access-control-allow-origin", response.headers)
+
+    def test_cors_configuration_is_logged(self):
+        with self.assertLogs(level="SECURITY") as captured:
+            build_app(self.make_server(), host="testserver", cors_origins="https://a.example.com, https://b.example.com")
+        self.assertIn("CORS allowed origins: https://a.example.com, https://b.example.com", captured.output[0])
+        with self.assertLogs(level="SECURITY") as captured:
+            build_app(self.make_server(), host="testserver", cors_origins=None)
+        self.assertIn("CORS disabled", captured.output[0])
+
+
+@unittest.skipUnless(HAS_DEPS, SKIP_REASON)
+class TestParseOrigins(unittest.TestCase):
+    def test_empty_values_disable_cors(self):
+        for value in (None, "", " ", ",", " , ", [], ()):
+            with self.subTest(value=value):
+                self.assertEqual(parse_origins(value), ())
+
+    def test_star(self):
+        self.assertEqual(parse_origins("*"), ("*",))
+        self.assertEqual(parse_origins(" * "), ("*",))
+        self.assertEqual(parse_origins(["*"]), ("*",))
+
+    def test_star_among_origins_allows_every_origin(self):
+        self.assertEqual(parse_origins("https://a.example.com, *"), ("*",))
+
+    def test_comma_separated_string(self):
+        self.assertEqual(parse_origins(" https://a.example.com ,https://b.example.com:8443/ "),
+                         ("https://a.example.com", "https://b.example.com:8443"))
+
+    def test_iterable(self):
+        self.assertEqual(parse_origins(["https://a.example.com/", " http://localhost:3000", ""]),
+                         ("https://a.example.com", "http://localhost:3000"))
+
+    def test_duplicates_are_removed_in_order(self):
+        self.assertEqual(parse_origins("https://b.example.com, https://a.example.com, https://b.example.com/"),
+                         ("https://b.example.com", "https://a.example.com"))
 
 
 @unittest.skipUnless(HAS_DEPS, SKIP_REASON)

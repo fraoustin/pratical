@@ -13,7 +13,7 @@ Basic building blocks shared by Python projects:
 - **decorators**: apply a decorator to a whole class, module or function in one call;
 - **dbpool**: a connection pool shared by the whole program, for SQLite, PostgreSQL, MariaDB/MySQL..., created from the driver arguments or from a URL;
 - **mcp** (optional): the HTTP layer shared by MCP servers: `/version` and `/health` endpoints,
-  token authentication, uvicorn logs.
+  token authentication, CORS, uvicorn logs.
 
 Requires Python 3.12 or later.
 
@@ -377,7 +377,43 @@ uvicorn.run(app, host=MCP_HOST, port=MCP_PORT,
 - `GET /version`: `{"name", "version", "env", "log"}`;
 - `GET /health`: `{"status": "ok"}`, for the Docker `HEALTHCHECK`;
 - when `token` is given, every request must send `Authorization: Bearer <token>`, except `/version`
-  and `/health`.
+  and `/health`;
+- CORS, for the clients running in a browser (see below).
+
+### CORS
+
+CORS only matters for the clients that call the server **from a browser** (MCP Inspector, a web
+front end...). A server only called by other servers (e.g. the backend of Open WebUI) does not need it.
+`build_app()` sets it with `cors_origins`:
+
+| `cors_origins` | Result |
+|---|---|
+| `"*"` (default) | every origin is allowed |
+| `["https://chat.example.com"]` or `"https://a.example.com, https://b.example.com"` | only these origins |
+| `None`, `""` or `[]` | CORS disabled: no `Access-Control-*` header |
+
+```python
+import os
+
+# MCP_CORS_ORIGINS="" disables CORS, "*" allows every origin, "https://a, https://b" restricts it
+app = build_app(mcp, token=MCP_TOKEN, host=MCP_HOST, cors_origins=os.getenv("MCP_CORS_ORIGINS", "*"))
+```
+
+`parse_origins()` gives the normalized origins, as `build_app()` uses them: blanks, empty items,
+duplicates and trailing `/` are removed, and `*` among other origins means every origin.
+
+```python
+from pratical.mcp import parse_origins
+
+parse_origins("https://a.example.com/, https://b.example.com")   # ('https://a.example.com', 'https://b.example.com')
+parse_origins("")                                                # (): CORS disabled
+```
+
+The allowed origins (or `CORS disabled`) are logged at SECURITY level when the app is built. With a
+token, the CORS preflight requests (`OPTIONS` with an `Access-Control-Request-Method` header) are let
+through without it only when CORS is enabled; any other `OPTIONS` request needs the token.
+
+### Authentication on any Starlette application
 
 The authentication can also be added to any Starlette application:
 
@@ -386,6 +422,11 @@ from pratical.mcp import TokenAuthMiddleware
 
 app.add_middleware(TokenAuthMiddleware, token=TOKEN, public_paths=("/version", "/health"))
 ```
+
+`allow_preflight=False` makes the CORS preflight requests need the token too (for an application
+without CORS).
+
+### uvicorn logs
 
 `uvicorn_log_config()` shows the uvicorn logs with the same format as the rest of the program.
 
